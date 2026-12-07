@@ -101,7 +101,7 @@ class TestCompanionInstaller(unittest.TestCase):
         self.assertTrue(
             (self.ws_dir / ".agents" / "plugins" / "eoq-task-relay" / "skills" / "stage-handoff" / "SKILL.md").is_file()
         )
-        self.assertTrue(
+        self.assertFalse(
             (self.ws_dir / ".agents" / "plugins" / "engineering-core" / "skills" / "version-seal" / "SKILL.md").is_file()
         )
         self.assertFalse(
@@ -115,7 +115,7 @@ class TestCompanionInstaller(unittest.TestCase):
         self.assertTrue(st["hooks"]["managed_keys"]["orion-chat-vault"]["installed"])
         self.assertTrue(st["global"]["plugin_acerola_orion"])
         self.assertTrue(st["workspace"]["eoq_task_relay"])
-        self.assertTrue(st["workspace"]["version_seal"])
+        self.assertFalse(st["workspace"]["version_seal"])
         self.assertFalse(st["workspace"]["engineering_rules"])
 
     def test_include_rules_copies_engineering_rules(self) -> None:

@@ -12,7 +12,7 @@
 | `hooks/hooks.template.json` | `plugins/eoq_hook.py` + `vault_hook.py` | `eoq-context-guard`（`PreInvocation` / `PreToolUse` / `PostToolUse`）与 `orion-chat-vault`（`Stop`）钩子模板 |
 | `hooks/docs/eoq_context_guard_cheatsheet.md` | `plugins/eoq_hook.py` + `cache_radar.py` | EOQ 上下文约束系统运维、逃生口令与配置项速查表 |
 | `workspace-plugins/eoq-task-relay/` | `plugins/tasks_plugin.py` | 提供 `task-decomposer` 与 `stage-handoff` 技能，对接任务看板一键启动口令与阶段交接单 |
-| `workspace-plugins/engineering-core/` | `plugins/version_vault_plugin.py` | 提供 `version-seal` 旧版本 SHA-256 双向校验外迁技能与配套代码工程准则 `AGENTS.md` |
+| `workspace-plugins/engineering-core/` | `plugins/version_vault_plugin.py` | 提供 可选版本封存技能（见 extras） 旧版本 SHA-256 双向校验外迁技能与配套代码工程准则 `AGENTS.md` |
 | `global-plugins/acerola-orion/` | `acerola_orion/*` | 全局插件，内置 `acerola-orion`（配额/雷达/账本/审计/冷库/守卫/面板）与 `orion-vault`（对话防删保险箱）双技能 |
 | `global-skills/session-recall/` | 冷窗急救与跨会话历史回溯 | 跨窗口靶词检索与局部切片读取脚本 `recall.py`（零第三方依赖纯 `stdlib`） |
 | `global-skills/kv-keepalive/` | `cache_radar.py` | 配合 250s KV 缓存余温雷达的 195s 短时限次自动续杯技能 |
@@ -34,3 +34,5 @@
 
 - 全套模板与脚本均为零网络外联纯本地工具，严格遵循媒体与个人目录物理隔离原则；
 - 不包含任何运行时状态缓存、本地凭据或硬编码个人路径（文档均采用 `%USERPROFILE%`、`~` 或 `<WORKSPACE>` 占位符）。
+
+开发提纲器、架构模板与版本封存技能已独立放入仓库 `extras/orion-dev-toolkit/`，不随 companion 安装。命令审阅与桌面桥接也仅通过各自 extras 包显式启用。

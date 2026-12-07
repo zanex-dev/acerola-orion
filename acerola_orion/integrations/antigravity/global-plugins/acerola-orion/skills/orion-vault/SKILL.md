@@ -25,12 +25,6 @@ python -m acerola_orion vault off
 python -m acerola_orion vault toggle
 ```
 
-可选桌面快捷穿透示例（若用户本机已通过 `install-launchers` 配置 `agyrun://` 自定义协议，可提供一键点击）：
-- 开启自动备份：`[点击开启：对话自动备份](agyrun://orion-vault-on?silent)`
-- 关闭自动备份：`[点击关闭：对话自动备份](agyrun://orion-vault-off?silent)`
-- 切换备份开关：`[点击切换：对话自动备份开关](agyrun://orion-vault-toggle?silent)`
-- 手动全量同步：`[点击执行：立即备份全量对话](agyrun://orion-vault-sync?silent)`
-- 打开可视化面板（含「🗄️ 对话防删保险箱」标签页与托盘开关）：`[点击打开：Acerola-Orion 桌面主控台](agyrun://orion-panel)`
 
 ## 2. 检索、预览与找回已删除对话
 

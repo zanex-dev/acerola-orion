@@ -8,8 +8,7 @@
   "cliff_tool_lock_tokens": 180000,
   "compact_reset_drop_tokens": 40000,
   "exempt_workspace_names": [
-    "chat",
-    "tavern"
+    "chat"
   ],
   "chat_workspace_mode": "off",
   "bypass_tokens": [

@@ -54,6 +54,3 @@ python -m acerola_orion companion install --workspace "<工作区路径>"
 
 - **`panel` 为桌面 GUI 窗口，请勿在隐藏桌面的 `run_command` 中直接阻塞调用**：
   - 提示用户在系统终端运行：`pythonw -m acerola_orion panel`（或 `python -m acerola_orion panel`）。
-  - 若用户已运行 `python -m acerola_orion install-launchers` 并配置了可选的 `agyrun://` 自定义桌面协议，可提供快捷入口示例：
-    - 桌面主控台：`[点击打开：Acerola-Orion 桌面主控台](agyrun://orion-panel)`
-    - 启用内核守卫：`[点击启用：内核进程守卫](agyrun://acerola-guard-on?silent)`

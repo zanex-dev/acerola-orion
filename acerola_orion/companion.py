@@ -58,8 +58,8 @@ def _load_json_dict(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]
     if not path.exists():
         return {}, None
     try:
-        raw = path.read_text(encoding="utf-8").strip()
-    except OSError as exc:
+        raw = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeError) as exc:
         return None, f"读取 {path} 失败: {exc}"
     if not raw:
         return {}, None
@@ -128,11 +128,6 @@ def _workspace_asset_pairs(
     plugin_manifest = eng_root / "plugin.json"
     if plugin_manifest.is_file():
         pairs.append((plugin_manifest, ws_root / ".agents" / "plugins" / "engineering-core" / "plugin.json"))
-
-    vs_root = eng_root / "skills" / "version-seal"
-    for src in _iter_bundle_files(vs_root):
-        rel = src.relative_to(eng_root)
-        pairs.append((src, ws_root / ".agents" / "plugins" / "engineering-core" / rel))
 
     if include_rules:
         rules_root = eng_root / "rules"

@@ -5,7 +5,7 @@ description: 跨窗口靶词检索与切片调阅本地历史聊天记录（全�
 
 # Session Recall（本地历史会话打靶检索与切片调档）
 
-本技能通过零依赖纯文本索引脚本 [recall.py](scripts/recall.py) 对 `~/.gemini/antigravity/annotations/*.pbtxt`（会话标题）与 `brain/<uuid>/.system_generated/logs/transcript.jsonl`（对话轨迹）执行毫秒级检索，自动剥离系统注入噪声，严格遵循 `agent-blindfold` 媒体隐私隔离规范（绝不触碰 `.user_uploaded` 或任何二进制媒体文件）。
+本技能通过零依赖纯文本索引脚本 [recall.py](scripts/recall.py) 对 `~/.gemini/antigravity/annotations/*.pbtxt`（会话标题）与 `brain/<uuid>/.system_generated/logs/transcript.jsonl`（对话轨迹）执行毫秒级检索，自动剥离系统注入噪声，严格遵循 `本地媒体隐私隔离` 媒体隐私隔离规范（绝不触碰 `.user_uploaded` 或任何二进制媒体文件）。
 
 ## 核心检索路由铁律（严禁整窗倾倒）
 

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 session-recall: 零依赖本地历史会话粗略检索与精准定位工具
-严格遵循 agent-blindfold (Heart-Under-Blade) 物理隔离规范：
+严格遵循本地媒体隐私隔离规范：
   - 仅读取 ~/.gemini/antigravity/annotations/<uuid>.pbtxt
     与 ~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl (及按需单行读取 transcript_full.jsonl)
   - 绝不扫描或触碰 .user_uploaded、tempmediaStorage 或任何二进制媒体文件。
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -120,11 +120,9 @@ def _clean_user_text(raw: str) -> str:
 def _fmt_ts(iso_or_epoch: object) -> str:
     tz_cn = timezone(timedelta(hours=8))
     if isinstance(iso_or_epoch, (int, float)) and iso_or_epoch > 0:
-        return datetime.fromtimestamp(float(iso_or_epoch), tz=timezone.utc).astimezone(tz_cn).strftime("%Y-%m-%d %H:%M")
+        return datetime.fromtimestamp(float(iso_or_epoch), tz=UTC).astimezone(tz_cn).strftime("%Y-%m-%d %H:%M")
     if isinstance(iso_or_epoch, str) and iso_or_epoch.strip():
         s = iso_or_epoch.strip()
-        if s.endswith("Z") or s.endswith("z"):
-            s = s[:-1] + "+00:00"
         try:
             return datetime.fromisoformat(s).astimezone(tz_cn).strftime("%Y-%m-%d %H:%M")
         except ValueError:
