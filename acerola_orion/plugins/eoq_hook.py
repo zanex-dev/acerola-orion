@@ -27,7 +27,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import math
 import os
@@ -38,10 +38,11 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.parse
 
-EOQ_GUARD_CONFIG_ENV = "EOQ_GUARD_CONFIG"
-EOQ_GUARD_STATE_ENV = "EOQ_GUARD_STATE"
-CONFIG_DEFAULT_PATH = Path.home() / ".gemini" / "config" / "eoq_guard_config.json"
-STATE_DEFAULT_PATH = Path.home() / ".gemini" / "config" / ".eoq_guard_state.json"
+from acerola_orion.core.kernel import HookEvents, get_kernel
+from .eoq_guard import (
+    control_file_lock, get_eoq_guard_config_path, get_eoq_guard_state_path,
+    _read_control_json, _read_json_dict_raw, _write_state_atomic,
+)
 
 TAIL_STAGES_BYTES: Tuple[int, ...] = (32 * 1024, 128 * 1024, 512 * 1024)
 RESCUE_READ_BYTES = 512 * 1024
@@ -58,7 +59,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "cliff_warn_tokens": 175000,
     "cliff_tool_lock_tokens": 180000,
     "compact_reset_drop_tokens": 40000,
-    "exempt_workspace_names": ["chat", "tavern"],
+    "exempt_workspace_names": ["chat"],
     "chat_workspace_mode": "off",
     "show_user_ribbon": True,
     "bypass_tokens": ["!go", "!force", "/compact"],
@@ -265,7 +266,7 @@ def _parse_iso_epoch(iso_str: Any) -> float:
             s = s[:-1] + "+00:00"
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         ep = dt.timestamp()
         return ep if math.isfinite(ep) else 0.0
     except Exception:
@@ -300,7 +301,7 @@ def _normalize_path_str(raw: str) -> str:
     return s.replace("\\", "/").rstrip("/")
 
 
-_DEFAULT_EXEMPT_WS_NAMES: Tuple[str, ...] = ("chat", "tavern")
+_DEFAULT_EXEMPT_WS_NAMES: Tuple[str, ...] = ("chat",)
 _ROUTER_CHAT_ONLY_RE = re.compile(r"router-tier\s*:\s*chat-only", re.IGNORECASE)
 
 
@@ -370,42 +371,40 @@ def is_chat_workspace(payload: Dict[str, Any], cfg: Optional[Dict[str, Any]] = N
 
 
 def _config_path() -> Path:
-    override = os.environ.get(EOQ_GUARD_CONFIG_ENV, "").strip()
-    return Path(override) if override else CONFIG_DEFAULT_PATH
+    return get_eoq_guard_config_path()
 
 
 def _state_path() -> Path:
-    override = os.environ.get(EOQ_GUARD_STATE_ENV, "").strip()
-    return Path(override) if override else STATE_DEFAULT_PATH
+    return get_eoq_guard_state_path()
 
 
 def load_config() -> Dict[str, Any]:
     cfg = dict(DEFAULT_CONFIG)
-    p = _config_path()
-    if p.is_file():
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8-sig", errors="replace"))
-            if isinstance(raw, dict):
-                cfg.update(raw)
-        except Exception:
-            pass
+    cfg.update(_read_control_json(_config_path()))
     return cfg
 
 
 def load_state() -> Dict[str, Any]:
-    p = _state_path()
-    if not p.is_file():
-        return {"conversations": {}}
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-        if isinstance(raw, dict) and isinstance(raw.get("conversations"), dict):
-            return raw
-    except Exception:
-        pass
-    return {"conversations": {}}
+    state = _read_json_dict_raw(_state_path())
+    state.setdefault("conversations", {})
+    return state
 
 
 def save_state(state: Dict[str, Any], now_ep: float) -> None:
+    with control_file_lock(_state_path()):
+        fresh = load_state()
+        for cid, incoming in state.get("conversations", {}).items():
+            current = fresh["conversations"].get(cid)
+            if isinstance(current, dict):
+                incoming = {key: value for key, value in incoming.items()
+                            if not key.startswith(("unrestricted", "pending_cliff"))}
+                fresh["conversations"][cid] = dict(current, **incoming)
+            else:
+                fresh["conversations"][cid] = incoming
+        _save_state(fresh, now_ep)
+
+
+def _save_state(state: Dict[str, Any], now_ep: float) -> None:
     convs = state.get("conversations")
     if not isinstance(convs, dict):
         return
@@ -419,27 +418,7 @@ def save_state(state: Dict[str, Any], now_ep: float) -> None:
     if len(pruned) > STATE_MAX_ENTRIES:
         items = sorted(pruned.items(), key=lambda kv: float(kv[1].get("updated_at", 0.0)), reverse=True)
         pruned = dict(items[:STATE_MAX_ENTRIES])
-    out = {"conversations": pruned}
-    p = _state_path()
-    tmp = p.with_suffix(f".tmp.{os.getpid()}.{int(time.time() * 1000) % 100000}")
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        for attempt in range(5):
-            try:
-                os.replace(tmp, p)
-                return
-            except PermissionError:
-                if attempt < 4:
-                    time.sleep(0.015 * (attempt + 1))
-    except Exception:
-        pass
-    finally:
-        try:
-            if tmp.exists():
-                tmp.unlink()
-        except OSError:
-            pass
+    _write_state_atomic(_state_path(), dict(state, conversations=pruned))
 
 
 def _mutate_conv_state(conv_id: str, mutator: Any, now_ep: float) -> Dict[str, Any]:
@@ -449,14 +428,15 @@ def _mutate_conv_state(conv_id: str, mutator: Any, now_ep: float) -> Dict[str, A
     """
     if not conv_id:
         return {}
-    fresh = load_state()
-    convs = fresh.setdefault("conversations", {})
-    rec = dict(convs.get(conv_id)) if isinstance(convs.get(conv_id), dict) else {}
-    mutator(rec)
-    rec["updated_at"] = max(float(rec.get("updated_at") or 0.0), float(now_ep))
-    convs[conv_id] = rec
-    save_state(fresh, now_ep)
-    return rec
+    with control_file_lock(_state_path()):
+        fresh = load_state()
+        convs = fresh.setdefault("conversations", {})
+        rec = dict(convs.get(conv_id)) if isinstance(convs.get(conv_id), dict) else {}
+        mutator(rec)
+        rec["updated_at"] = max(float(rec.get("updated_at") or 0.0), float(now_ep))
+        convs[conv_id] = rec
+        _save_state(fresh, now_ep)
+        return rec
 
 
 def set_window_unrestricted(
@@ -974,7 +954,7 @@ def _make_unlock_step(
         )
         ribbon = (
             "🔓 **EOQ 本窗已自动解锁**：本窗后续工具将自动放行不再弹窗，AI 将连续做到完成"
-            "（如需恢复保护随时发 `!lock` 或点 [🔒 恢复锁定](agyrun://eoq-lock-window?silent)）。"
+            "（如需恢复保护随时发 `!lock` 或点 `orion eoq unlock-window`）。"
         )
     elif source == "nl_override":
         model_msg = (
@@ -983,7 +963,7 @@ def _make_unlock_step(
         )
         ribbon = (
             "🔓 **EOQ 本窗免限已自动开启**：已识别你的持续执行要求，本窗 180K/200K 弹窗锁与冷窗拦截均已解除"
-            "（如需恢复保护随时发 `!lock` 或点 [🔒 恢复锁定](agyrun://eoq-lock-window?silent)）。"
+            "（如需恢复保护随时发 `!lock` 或点 `orion eoq unlock-window`）。"
         )
     else:
         model_msg = (
@@ -992,7 +972,7 @@ def _make_unlock_step(
         )
         ribbon = (
             "🔓 **EOQ 本窗免限已开启**：本窗已解除上下文提醒、冷窗拦截与 180K/200K 弹窗锁，AI 将连续做到完成"
-            "（如需恢复保护随时发 `!lock` 或点 [🔒 恢复锁定](agyrun://eoq-lock-window?silent)）。"
+            "（如需恢复保护随时发 `!lock` 或点 `orion eoq unlock-window`）。"
         )
     return _make_system_step(model_msg if had_prior_warn else "", ribbon, show_ribbon=show_ribbon)
 
@@ -1086,17 +1066,17 @@ def handle_pre_invocation(
                 rec["unrestricted_notified"] = bool(unrestricted_notified) if force_unrestricted else False
                 rec["pending_cliff_prompts"] = [] if force_unrestricted else pending_prompts
             else:
+                if (unrestricted and not conv_state.get("unrestricted")
+                        and rec.get("pending_cliff_prompts") == conv_state.get("pending_cliff_prompts")):
+                    rec.update(unrestricted=True, unrestricted_source=unrestricted_source,
+                               unrestricted_at=unrestricted_at, unrestricted_notified=unrestricted_notified)
                 disk_unr = bool(rec.get("unrestricted", False))
-                eff_unr = unrestricted or disk_unr
-                rec["unrestricted"] = eff_unr
-                if eff_unr:
-                    if not disk_unr:
-                        rec["unrestricted_source"] = unrestricted_source
-                        rec["unrestricted_at"] = unrestricted_at
+                if disk_unr:
                     rec["unrestricted_notified"] = bool(unrestricted_notified or rec.get("unrestricted_notified", False))
                     rec["pending_cliff_prompts"] = []
                 else:
-                    rec["pending_cliff_prompts"] = pending_prompts
+                    if rec.get("pending_cliff_prompts") == conv_state.get("pending_cliff_prompts"):
+                        rec["pending_cliff_prompts"] = pending_prompts
 
         _mutate_conv_state(conv_id, _apply, now_ep)
 
@@ -1242,7 +1222,7 @@ def handle_pre_invocation(
             msg_lines.append("• 建议开新窗承接；如需翻查旧窗细节，在新窗用 `session-recall` 局部切片查阅。")
         msg_lines.append(
             "• 单次强行继续请加 `!go` 重发，或发 `/compact` 压缩；"
-            "若需解除本窗所有限制并一路做完，请点 [🔓 一键解锁本窗](agyrun://eoq-unlock-window?silent) 后重发，或在消息末尾加 `!unlock`。"
+            "若需解除本窗所有限制并一路做完，请点 `orion eoq unlock-window` 后重发，或在消息末尾加 `!unlock`。"
         )
 
         return {
@@ -1279,7 +1259,7 @@ def handle_pre_invocation(
         )
         user_ribbon = (
             f"🔴 **EOQ 悬崖预警**：当前上下文 `{ctx_lbl}`（{ribbon_desc}），已指令模型立即落盘 `≤1.5K` 交接单并收口。"
-            f"｜ [🔓 本窗免限·一直做完](agyrun://eoq-unlock-window?silent)（或弹窗点「允许」/ 发 `!unlock`）"
+            f"｜ `orion eoq unlock-window`（或弹窗点「允许」/ 发 `!unlock`）"
         )
         return {"injectSteps": [_make_system_step(model_msg, user_ribbon, show_ribbon=show_ribbon)]}
 
@@ -1296,7 +1276,7 @@ def handle_pre_invocation(
         )
         user_ribbon = (
             f"🟡 **EOQ 甜点区提醒**：当前上下文 `{ctx_lbl}`（`80K~120K` 最优分段带），已提醒模型在本阶段自然边界落盘交接单切窗。"
-            f"｜ [🔓 本窗免限·一直做完](agyrun://eoq-unlock-window?silent)（或发 `!unlock`）"
+            f"｜ `orion eoq unlock-window`（或发 `!unlock`）"
         )
         return {"injectSteps": [_make_system_step(model_msg, user_ribbon, show_ribbon=show_ribbon)]}
 
@@ -1360,6 +1340,7 @@ def handle_pre_tool_use(
         return {"decision": "allow"}
 
     now_val = float(now_ep) if now_ep is not None else time.time()
+
     tpath = resolve_transcript_path(payload)
     snap = _apply_carry_forward(parse_transcript_snapshot(tpath), conv_state)
     lock_tok = _safe_nonneg_int(cfg.get("cliff_tool_lock_tokens")) or 180000
@@ -1490,6 +1471,14 @@ def dispatch(payload: Dict[str, Any], forced_event: str = "", now_ep: Optional[f
     cfg = load_config()
     state = load_state()
     now_val = float(now_ep) if now_ep is not None else time.time()
+
+    hook_event = (HookEvents.EOQ_HOOK_POST_TOOL_USE if event == "PostToolUse" else
+                  HookEvents.EOQ_HOOK_PRE_TOOL_USE if is_pre_tool else HookEvents.EOQ_HOOK_PRE_INVOCATION)
+    context = {"payload": payload, "config": cfg, "state": state, "now_ep": now_val,
+               "handled": False, "result": None}
+    get_kernel().bus.emit(hook_event, context)
+    if context["handled"]:
+        return context["result"]
 
     if event == "PostToolUse":
         return handle_post_tool_use(payload, cfg, state, now_val)

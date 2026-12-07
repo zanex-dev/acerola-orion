@@ -206,7 +206,7 @@ class EoqGuardPluginTests(unittest.TestCase):
         kernel = OrionKernel()
         plugin = EoqPlugin()
         self.assertEqual(plugin.name, "eoq_guard")
-        self.assertEqual(plugin.extra_launchers("py", "pyw", self.tmp_path), {})
+        self.assertEqual(len(plugin.extra_launchers("py", "pyw", self.tmp_path)), 5)
         kernel.register(plugin)
         self.assertEqual(kernel.load_errors, ())
 
@@ -373,7 +373,7 @@ class EoqGuardPluginTests(unittest.TestCase):
             "from acerola_orion.plugins.eoq_plugin import EoqPlugin\n"
             "p = EoqPlugin()\n"
             "assert p.name == 'eoq_guard'\n"
-            "assert p.extra_launchers('py', 'pyw', '.') == {}\n"
+            "assert len(p.extra_launchers('py', 'pyw', '.')) == 5\n"
             "forbidden = [\n"
             "    'acerola_orion.plugins.tasks_plugin',\n"
             "    'acerola_orion.plugins.task_board_tab',\n"

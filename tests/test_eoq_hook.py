@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from acerola_orion.plugins import eoq_hook
+from acerola_orion.core.kernel import OrionKernel
 from acerola_orion.plugins.eoq_guard import (
     invalidate_eoq_guard_cache,
     is_eoq_window_unrestricted,
@@ -53,6 +54,9 @@ class TestEoqHook(unittest.TestCase):
             clear=False,
         )
         self._env_patcher.start()
+        kernel_patch = mock.patch.object(eoq_hook, "get_kernel", return_value=OrionKernel())
+        kernel_patch.start()
+        self.addCleanup(kernel_patch.stop)
         invalidate_eoq_guard_cache()
 
     def tearDown(self) -> None:

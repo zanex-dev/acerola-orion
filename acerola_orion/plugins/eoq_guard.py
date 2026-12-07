@@ -9,12 +9,16 @@ EOQ Window Guard State & Radar Hint Helpers (`acerola_orion/plugins/eoq_guard.py
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
+
+from acerola_orion.constants import atomic_write_text
 
 EOQ_GUARD_STATE_ENV = "EOQ_GUARD_STATE"
 DEFAULT_EOQ_GUARD_STATE_PATH = Path.home() / ".gemini" / "config" / ".eoq_guard_state.json"
@@ -36,6 +40,8 @@ def get_eoq_guard_state_path() -> Path:
     override = os.environ.get(EOQ_GUARD_STATE_ENV, "").strip()
     if override:
         return Path(override)
+    if os.environ.get("ORION_GEMINI_CONFIG_DIR") or os.environ.get("ACEROLA_ORION_HOME"):
+        return get_eoq_config_dir() / ".eoq_guard_state.json"
     return DEFAULT_EOQ_GUARD_STATE_PATH
 
 
@@ -46,20 +52,35 @@ def invalidate_eoq_guard_cache() -> None:
         _STATE_CACHE["data"] = {}
 
 
+def load_guard_config() -> Dict[str, Any]:
+    """Load neutral defaults while preserving optional extension configuration."""
+    from .eoq_hook import load_config
+
+    return load_config()
+
+
+def set_eoq_enabled(enabled: bool) -> Dict[str, Any]:
+    from .eoq_hook import _config_path
+
+    path = _config_path()
+    with control_file_lock(path):
+        config = load_guard_config()
+        config["enabled"] = bool(enabled)
+        atomic_write_text(path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+    return {"ok": True, "enabled": bool(enabled)}
+
+
 def _read_json_dict_raw(path: Path) -> Dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
-    except Exception:
-        return {}
+    data = _read_control_json(path)
+    if "conversations" in data and not isinstance(data["conversations"], dict):
+        raise ValueError(f"Expected conversations object: {path.name}")
+    return data
 
 
 def _read_state_cached(path: Path) -> Dict[str, Any]:
     try:
         st = path.stat()
-    except OSError:
+    except FileNotFoundError:
         with _CACHE_LOCK:
             _STATE_CACHE["key"] = None
             _STATE_CACHE["data"] = {}
@@ -198,40 +219,41 @@ def set_eoq_window_unrestricted(
 ) -> Tuple[bool, str]:
     """Toggle per-window EOQ unrestricted flag and atomically persist `.eoq_guard_state.json`."""
     spath = get_eoq_guard_state_path()
-    state = _read_json_dict_raw(spath)
-    convs = state.get("conversations")
-    if not isinstance(convs, dict):
-        convs = {}
-        state["conversations"] = convs
+    with control_file_lock(spath):
+        state = _read_json_dict_raw(spath)
+        convs = state.get("conversations")
+        if not isinstance(convs, dict):
+            convs = {}
+            state["conversations"] = convs
 
-    norm_cid = str(cid or "").strip()
-    if norm_cid:
-        target_cid, existing = _find_conv_record(convs, norm_cid)
-    else:
-        target_cid = _pick_latest_conv_id(convs, prefer_unlocked=(not bool(enabled)))
-        existing = convs.get(target_cid) if target_cid and isinstance(convs.get(target_cid), dict) else None
+        norm_cid = str(cid or "").strip()
+        if norm_cid:
+            target_cid, existing = _find_conv_record(convs, norm_cid)
+        else:
+            target_cid = _pick_latest_conv_id(convs, prefer_unlocked=(not bool(enabled)))
+            existing = convs.get(target_cid) if target_cid and isinstance(convs.get(target_cid), dict) else None
 
-    if not target_cid:
-        return False, "[EOQ 本窗免限] 未找到活跃会话窗口，请先在目标窗口发送任意消息后再试。"
+        if not target_cid:
+            return False, "[EOQ 本窗免限] 未找到活跃会话窗口，请先在目标窗口发送任意消息后再试。"
 
-    now_ep = time.time()
-    rec: Dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
-    flag = bool(enabled)
-    rec["unrestricted"] = flag
-    if flag:
-        rec["unrestricted_source"] = str(source or "panel").strip() or "panel"
-        rec["unrestricted_at"] = now_ep
-        rec["unrestricted_notified"] = False
-        rec["pending_cliff_prompts"] = []
-    else:
-        rec["unrestricted_source"] = ""
-        rec["unrestricted_at"] = 0.0
-        rec["unrestricted_notified"] = False
-        rec["pending_cliff_prompts"] = []
-    rec["updated_at"] = max(float(rec.get("updated_at") or 0.0), now_ep)
-    convs[target_cid] = rec
+        now_ep = time.time()
+        rec: Dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+        flag = bool(enabled)
+        rec["unrestricted"] = flag
+        if flag:
+            rec["unrestricted_source"] = str(source or "panel").strip() or "panel"
+            rec["unrestricted_at"] = now_ep
+            rec["unrestricted_notified"] = False
+            rec["pending_cliff_prompts"] = []
+        else:
+            rec["unrestricted_source"] = ""
+            rec["unrestricted_at"] = 0.0
+            rec["unrestricted_notified"] = False
+            rec["pending_cliff_prompts"] = []
+        rec["updated_at"] = max(float(rec.get("updated_at") or 0.0), now_ep)
+        convs[target_cid] = rec
 
-    _write_state_atomic(spath, state)
+        _write_state_atomic(spath, state)
 
     tok = int(rec.get("prompt_tokens") or 0)
     tok_lbl = f" (~{int(round(tok / 1000.0))}K)" if tok >= 1000 else ""
@@ -286,3 +308,59 @@ __all__ = [
     "set_eoq_window_unrestricted",
     "format_eoq_radar_hint",
 ]
+
+
+@contextmanager
+def control_file_lock(path: Path):
+    """Shared state/config/manifest lock, stable across atomic file replacement."""
+    if os.name != "nt":
+        from acerola_orion.constants import interprocess_file_lock
+        with interprocess_file_lock(path):
+            yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    key = os.path.normcase(str(path.resolve()))
+    name = "Local\\OrionControl_" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+    handle = kernel.CreateMutexW(None, False, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        result = kernel.WaitForSingleObject(handle, 5000)
+        if result not in (0, 0x80):
+            raise TimeoutError(f"Control lock unavailable: {path} (wait={result})")
+        try:
+            yield
+        finally:
+            if not kernel.ReleaseMutex(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def get_eoq_config_dir() -> Path:
+    """Resolve local configuration with explicit isolation taking precedence."""
+    override = os.environ.get("ORION_GEMINI_CONFIG_DIR", "").strip() or os.environ.get("ACEROLA_ORION_HOME", "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".gemini" / "config"
+
+
+def get_eoq_guard_config_path() -> Path:
+    override = os.environ.get("EOQ_GUARD_CONFIG", "").strip()
+    return Path(override).expanduser() if override else get_eoq_config_dir() / "eoq_guard_config.json"
+
+
+def _read_control_json(path: Path) -> Dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object: {path.name}")
+    return data

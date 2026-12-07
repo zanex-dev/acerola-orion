@@ -2,7 +2,7 @@
 """
 Microkernel plugin registry & fault-isolated hook bus for Acerola-Orion.
 
-Pure standard library (Python >= 3.10). Discovers optional extensions via
+Pure standard library (Python >= 3.15). Discovers optional extensions via
 `importlib.metadata.entry_points` under the `acerola_orion.plugins` group
 unless disabled with `ACEROLA_ORION_DISABLE_PLUGINS=1|true`.
 """
@@ -35,6 +35,14 @@ class HookEvents:
     GUARD_LS_SEEN: str = "guard_ls_seen"
     GUARD_TICK: str = "guard_tick"
     GUARD_STOP: str = "guard_stop"
+    EOQ_CLI_EXTEND: str = "eoq_cli_extend"
+    EOQ_CLI_HANDLE: str = "eoq_cli_handle"
+    EOQ_EXTRA_LAUNCHERS: str = "eoq_extra_launchers"
+    EOQ_UI_REGISTER: str = "eoq_ui_register"
+    EOQ_UI_SYNC: str = "eoq_ui_sync"
+    EOQ_HOOK_PRE_INVOCATION: str = "eoq_hook_pre_invocation"
+    EOQ_HOOK_PRE_TOOL_USE: str = "eoq_hook_pre_tool_use"
+    EOQ_HOOK_POST_TOOL_USE: str = "eoq_hook_post_tool_use"
 
     ALL: Tuple[str, ...] = (
         PROBE_GUARD,
@@ -45,6 +53,14 @@ class HookEvents:
         GUARD_LS_SEEN,
         GUARD_TICK,
         GUARD_STOP,
+        EOQ_CLI_EXTEND,
+        EOQ_CLI_HANDLE,
+        EOQ_EXTRA_LAUNCHERS,
+        EOQ_UI_REGISTER,
+        EOQ_UI_SYNC,
+        EOQ_HOOK_PRE_INVOCATION,
+        EOQ_HOOK_PRE_TOOL_USE,
+        EOQ_HOOK_POST_TOOL_USE,
     )
 
 

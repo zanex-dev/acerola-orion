@@ -395,6 +395,14 @@ class KernelAndConfigTestSuite(unittest.TestCase):
             "guard_ls_seen",
             "guard_tick",
             "guard_stop",
+            "eoq_cli_extend",
+            "eoq_cli_handle",
+            "eoq_extra_launchers",
+            "eoq_ui_register",
+            "eoq_ui_sync",
+            "eoq_hook_pre_invocation",
+            "eoq_hook_pre_tool_use",
+            "eoq_hook_post_tool_use",
         )
         self.assertEqual(HookEvents.PROBE_GUARD, "probe_guard")
         self.assertEqual(HookEvents.ENRICH_TELEMETRY, "enrich_telemetry")

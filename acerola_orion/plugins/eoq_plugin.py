@@ -15,6 +15,7 @@ EOQ Window Guard & Radar Hint Built-in Plugin (`acerola_orion/plugins/eoq_plugin
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import tkinter as tk
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -61,6 +62,7 @@ class EoqPlugin:
     name: str = "eoq_guard"
 
     def __init__(self) -> None:
+        self._bus = HookBus()
         self._ui_host: Any = None
         self._btn_radar_unrestrict: Optional[tk.Button] = None
         self._btn_tier_unrestrict: Optional[tk.Button] = None
@@ -68,25 +70,58 @@ class EoqPlugin:
         self._last_radar_state: Any = None
 
     def register_cli(self, subparsers: Any) -> None:
-        _ = subparsers
+        parser = subparsers.add_parser("eoq", help="本地 EOQ 上下文预算与窗口保护")
+        context = {"parser": parser, "handled": False}
+        self._bus.emit(HookEvents.EOQ_CLI_EXTEND, context)
+        if context["handled"]:
+            return
+        parser.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "unlock-window", "lock-window"])
+        parser.add_argument("values", nargs="*", help="目标会话 ID")
+        parser.add_argument("--json", action="store_true")
 
     def handle_cli(self, cmd: str, args: Any) -> Optional[int]:
-        _ = (cmd, args)
-        return None
+        context = {"cmd": cmd, "args": args, "handled": False, "result": None}
+        self._bus.emit(HookEvents.EOQ_CLI_HANDLE, context)
+        if context["handled"]:
+            return context["result"]
+        if cmd != "eoq":
+            return None
+        from .eoq_guard import load_guard_config, set_eoq_enabled
+
+        if args.action in {"on", "off"}:
+            result = set_eoq_enabled(args.action == "on")
+        elif args.action in {"unlock-window", "lock-window"}:
+            ok, message = set_eoq_window_unrestricted(args.values[0] if args.values else "", args.action == "unlock-window", source="cli")
+            result = {"ok": ok, "message": message}
+        else:
+            result = {"ok": True, "config": load_guard_config()}
+        print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else str(result))
+        return 0 if result.get("ok", True) else 1
 
     def extra_launchers(
         self, py_exe: str, pyw_exe: str, pkg_root: Path | str
     ) -> Dict[str, str]:
-        _ = (py_exe, pyw_exe, pkg_root)
-        return {}
+        quoted_py = py_exe.replace("'", "''")
+        launchers = {f"eoq-{action}.ps1": "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+                     f"& '{quoted_py}' -m acerola_orion eoq {action} @args\nexit $LASTEXITCODE\n"
+                     for action in ("on", "off", "status", "lock-window", "unlock-window")}
+        context = {"py_exe": py_exe, "pyw_exe": pyw_exe, "pkg_root": pkg_root, "launchers": launchers}
+        self._bus.emit(HookEvents.EOQ_EXTRA_LAUNCHERS, context)
+        return context["launchers"]
 
     # ------------------------------------------------------------------
     # 1. Kernel Hooks (`enrich_radar`)
     # ------------------------------------------------------------------
     def register_hooks(self, bus: HookBus) -> None:
+        self._bus = bus
+        bus.off(HookEvents.ENRICH_RADAR, self._on_enrich_radar)
         bus.on(HookEvents.ENRICH_RADAR, self._on_enrich_radar)
 
     def _on_enrich_radar(self, state: Any) -> None:
+        context = {"state": state, "handled": False}
+        self._bus.emit(HookEvents.EOQ_UI_SYNC, context)
+        if context["handled"]:
+            return
         if state is None:
             return
         cid = str(getattr(state, "conv_id", "") or "").strip()
@@ -207,6 +242,10 @@ class EoqPlugin:
                 pass
 
     def _on_radar_state_changed(self, state: Any, _host: Any = None) -> None:
+        context = {"state": state, "handled": False}
+        self._bus.emit(HookEvents.EOQ_UI_SYNC, context)
+        if context["handled"]:
+            return
         self._last_radar_state = state
         self._sync_buttons(state=state)
 
@@ -308,6 +347,10 @@ class EoqPlugin:
     # 3. Panel UI Slot Registration (5-Way Synchronized Entry Points)
     # ------------------------------------------------------------------
     def register_ui(self, ui_host: Any) -> None:
+        context = {"ui_host": ui_host, "handled": False}
+        self._bus.emit(HookEvents.EOQ_UI_REGISTER, context)
+        if context["handled"] or self._ui_host is ui_host:
+            return
         self._ui_host = ui_host
 
         # 1) Radar header action button
