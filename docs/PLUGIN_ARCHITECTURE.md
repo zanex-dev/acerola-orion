@@ -8,7 +8,7 @@
 
 `acerola-orion-public` 采用 **纯标准库微内核（Core）+ 可插拔扩展（Plugins）** 的正向叠加设计：
 
-- **零外部强依赖**：微内核（`acerola_orion/core/kernel.py`）仅使用 Python >= 3.10 标准库，无网络客户端依赖，可在无插件环境下独立完整运行。
+- **零外部强依赖**：微内核（`acerola_orion/core/kernel.py`）仅使用 Python >= 3.15 标准库，无网络客户端依赖，可在无插件环境下独立完整运行。
 - **单向依赖边界**：底座永远不硬编码导入任何外部插件包；插件通过标准 Python `importlib.metadata.entry_points` 向底座单向注册能力。
 - **严格故障隔离**：任意插件在加载、钩子执行、CLI 分发、启动器生成或 UI 插槽注册期间抛出的异常，均由内核捕获并记录告警日志，绝不阻塞主流程或其他插件。
 
@@ -161,3 +161,11 @@ class SamplePlugin:
    - 裸核态：设置 `ACEROLA_ORION_DISABLE_PLUGINS=1` 运行底座测试，确认无插件依赖时全绿；
    - 组合态：启用插件（或通过 `ACEROLA_ORION_DISABLED_PLUGINS` 选择性屏蔽单个插件）运行集成测试，验证钩子与 UI 插槽均按契约工作。
 3. **洁净室边界**：公开底座仓的源码与文档不得引入任何外部私有实现细节或网络客户端依赖，所有扩展应以独立插件包形式发布与安装。
+
+## 8. EOQ 事件与额外模块路径
+
+顶层插件包可声明 `ORION_PLUGIN_EXTRA_PATHS`。宿主仅在允许插件发现时按顺序去重追加这些目录到 `acerola_orion.plugins.__path__`，不加载业务模块。单插件禁用同样屏蔽对应 entry point 的额外路径。
+
+`HookEvents` 公开 `eoq_cli_extend`、`eoq_cli_handle`、`eoq_extra_launchers`、`eoq_ui_register`、`eoq_ui_sync`、`eoq_hook_pre_invocation`、`eoq_hook_pre_tool_use`、`eoq_hook_post_tool_use`。各事件只接收一个可变 context 字典，精确字段见根目录 [AGENTS.md](../AGENTS.md)。宿主检查 `context["handled"]`，认领后跳过中立逻辑与重复保存；退出码 `0`、空字典 `{}` 都有效。监听器先认领并写拒绝响应后发生异常时，总线记录异常，保留原响应。
+
+开发工具、命令安全审阅与本地桌面桥接均位于 `extras/`，公开核心不注册桥接 entry point。

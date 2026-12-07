@@ -12,7 +12,7 @@
   <a href="https://github.com/zanex-dev/acerola-orion/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/tests-85%2F85%20passing-brightgreen" alt="Tests" /></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-v2.4.5-be123c" alt="Version v2.4.5" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-e11d48.svg" alt="License: PolyForm Noncommercial 1.0.0" /></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B%20(0%20deps)-3776AB.svg" alt="Python 3.10+" /></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.15%2B%20(0%20deps)-3776AB.svg" alt="Python 3.15+" /></a>
   <img src="https://img.shields.io/badge/network-127.0.0.1%20loopback%20only-059669" alt="Loopback Only" />
 </p>
 
@@ -26,7 +26,7 @@
 
 针对社区近期对第三方工具窃取登录态或诱导异常授权的担忧，本项目在架构层执行最严苛的本地物理边界，欢迎任何人直接审计明文源码：
 
-1. **零第三方依赖（`dependencies = []`）**：100% 构建于 Python 3.10+ 标准库与原生 Win32 `ctypes`，拒绝引入任何第三方 `pip` 供应链黑盒包。
+1. **零第三方依赖（`dependencies = []`）**：100% 构建于 Python 3.15+ 标准库与原生 Win32 `ctypes`，拒绝引入任何第三方 `pip` 供应链黑盒包。
 2. **零外网连接（硬编码锁死 `127.0.0.1`）**：全仓唯一的 `HTTPConnection` 在构造函数层硬性断言 `host == "127.0.0.1"`，仅向本机运行中的官方客户端回环端口发起只读状态查询，**绝不向谷歌或任何外部服务器发送 1 字节网络包**。
 3. **零凭证与严格本地隐私边界**：
    - **绝不**请求任何 OAuth 授权，**绝不**读取 `state.vscdb`、Windows DPAPI 凭据库、浏览器 Cookie 或任何 Token；读取本机代理环境变量时经 `urllib.parse.urlsplit` 剥离认证信息（`userinfo`、查询参数与片段），仅保留 `scheme://host[:port]`；
@@ -48,7 +48,7 @@ Get-ChildItem .\acerola_orion -Recurse -Filter *.py | Select-String -Pattern "HT
 1. **7 位浮点精度双通道配额看板 (`Orion-Telemetry`)**
    - 原生 Win32 `CreateToolhelp32Snapshot` 进程树识别 + 本机 `127.0.0.1` 只读 Connect-RPC 查询（`GetUserStatus`、`GetLoadCodeAssist`、`RetrieveUserQuotaSummary`）；
    - 绕过前端 UI 模糊进度条，精确直读 `gemini-5h`、`gemini-weekly`、`3p-5h`、`3p-weekly` 剩余百分比，并精准区分 `100.000%` 满额待命未触发计时与真实重置倒计时；
-   - 采用 Win32 `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` 无锁增量游标解析本地日志，分离统计主对话 `HTTP 429/503` 限流与旁路杂项 `429`（自动起标题/搜索摘要等），记录旁路风控模型（`sir_flash_lite` / `severe_internal_risks_agy`）附加延迟耗时，并对代理环境变量执行 `urlsplit` 凭证脱敏。
+   - 采用 Win32 `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` 无锁增量游标解析本地日志，分离统计主对话 `HTTP 429/503` 限流与旁路杂项 `429`（自动起标题/搜索摘要等），记录本地日志监控的附加延迟耗时，并对代理环境变量执行 `urlsplit` 凭证脱敏。
 2. **纯本地被动「Prompt KV 缓存 250s 余温雷达」与 200K 双倍计价预警 (`Orion-CacheRadar`)**
    - **零额外发包、零端口介入**：仅在目标 `transcript.jsonl` 的 `(mtime_ns, size)` 变化时增量无锁读取末尾 `16KB`（移除缺失文件负缓存，晚创建日志无需重启即刻发现），计算活跃上下文体积、缓存命中率与 **4分10秒（250s）缓存余温倒计时**；
    - **200K 2x 双倍计价阶梯预警与一键复制 `/compact`**：当上下文进入 `180K–200K`（临近双倍）或达到 `≥200K`（触发 2x 计价）时，在星盘雷达栏、桌面悬浮胶囊与系统托盘同步预警，并提供一键复制 `/compact` 指令压缩上下文；支持 **智能守大窗 (`smart_guard`)**、**纯跟最新 (`latest`)** 与 **手动锁窗 (`pinned`)** 策略。
@@ -76,7 +76,7 @@ Get-ChildItem .\acerola_orion -Recurse -Filter *.py | Select-String -Pattern "HT
 - **灵活自选开关（零入侵按需退回裸核）**：无需改代码即可通过环境变量逐个关闭任意插件（`ACEROLA_ORION_DISABLED_PLUGINS=eoq_guard`，支持逗号分隔多选），或设置 `ACEROLA_ORION_DISABLE_PLUGINS=1` 一键运行在 0 插件纯净裸核模式。
 
 ### 🛠️ 5. 随仓官方配套 Antigravity Skills & Hooks 套件（可选一键可逆装配）
-- **100% 明文可审计白帽套件（`acerola_orion/integrations/antigravity/`，共 18 个纯明文资产）**：随仓内置与星盘、任务看板、版本冷库协同工作的官方伴侣资产，涵盖 `acerola-orion` 全局插件（`acerola-orion` / `orion-vault` 技能）、全局效率技能（`session-recall` 跨会话切片检索、`kv-keepalive` 短时缓存续温）、工作区插件（`eoq-task-relay` 的 `task-decomposer` / `stage-handoff`、`engineering-core` 的 `version-seal` 与可选工程准则 `rules/AGENTS.md`）以及内置 `eoq_hook` / `vault` Hooks 模板。
+- **100% 明文可审计白帽套件（`acerola_orion/integrations/antigravity/`）**：随仓内置与星盘、任务看板、版本冷库协同工作的官方伴侣资产，涵盖 `acerola-orion` 全局插件（`acerola-orion` / `orion-vault` 技能）、全局效率技能（`session-recall` 跨会话切片检索、`kv-keepalive` 短时缓存续温）、工作区插件（`eoq-task-relay` 的 `task-decomposer` / `stage-handoff`、`engineering-core` 的可选工程准则 `rules/AGENTS.md`）以及内置 `eoq_hook` / `vault` Hooks 模板。
 - **非破坏性按需安装与干净卸载（`acerola-orion companion`）**：默认绝不静默改写 `~/.gemini/config/`；用户可随时通过 `companion status / install / uninstall` 查看状态、合并注册 Orion 托管项（支持 `--workspace <path>`、`--include-rules`、`--no-hooks`、`--no-global-skills`、`--force`），或一键精准卸载托管项且完整保留用户自有配置。
 
 ---
@@ -94,7 +94,7 @@ Get-ChildItem .\acerola_orion -Recurse -Filter *.py | Select-String -Pattern "HT
 | **查看断头台当前是否在后台运行** | 查看守卫卡片是否显示 `🟢 进程守卫运行中` | `acerola-orion guard status` |
 | **仅本次临时启动 / 停止（不写自启）** | — | `acerola-orion guard start` / `stop` |
 | **彻底停用并干净移除开机自启** | 点击守卫卡片 **`⏹️ 停用`**（或托盘右键停用） | `acerola-orion guard uninstall` |
-| **查看历史斩杀记录日志** | 切换至 **「🩺 旁路风控示波与守护日志」** 页签 | 查看 `~/.gemini/acerola_orion/guillotine.log` |
+| **查看历史斩杀记录日志** | 切换至 **「🩺 本地延迟示波与守护日志」** 页签 | 查看 `~/.gemini/acerola_orion/guillotine.log` |
 
 ---
 
@@ -183,3 +183,9 @@ python -m unittest discover -s tests -v
 本项目基于 [PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`）发布 —— **个人学习、自用与非营利研究免费开放；严禁将本项目代码或 `assets/` 视觉头图及美术素材用于任何商业用途、付费服务、打包倒卖或二次售卖**，商业授权请联系作者 zanex-dev。
 
 `Required Notice: Copyright (c) 2026 zanex (zanex-dev) (https://github.com/zanex-dev/acerola-orion)`
+
+## 按需扩展包
+
+公开核心保留中立上下文预算保护、只读 Pulse/MCP、本地配额斜率估算、白名单配置导出与托管进程守卫启动器。[EOQ 交接教程](docs/EOQ_HANDOFF_GUIDE.md)仅描述状态机与交接协议。
+
+三个透明 opt-in 包独立提供：[命令安全审阅](extras/orion-safety-guard/README.md)、[开发工具与方法](extras/orion-dev-toolkit/README.md)、[本地回环桥接](extras/orion-shinobu-bridge/README.md)。各 README 说明权限、显式启用方式和独立测试；companion 不安装这些包。

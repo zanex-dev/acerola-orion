@@ -12,7 +12,7 @@
   <a href="https://github.com/zanex-dev/acerola-orion/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/tests-85%2F85%20passing-brightgreen" alt="Tests" /></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-v2.4.5-be123c" alt="Version v2.4.5" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-e11d48.svg" alt="License: PolyForm Noncommercial 1.0.0" /></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B%20(0%20deps)-3776AB.svg" alt="Python 3.10+" /></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.15%2B%20(0%20deps)-3776AB.svg" alt="Python 3.15+" /></a>
   <img src="https://img.shields.io/badge/network-127.0.0.1%20loopback%20only-059669" alt="Loopback Only" />
 </p>
 
@@ -26,7 +26,7 @@
 
 Built from day one with strict local physical boundaries so anyone can inspect and verify the entire codebase in seconds:
 
-1. **Zero Third-Party Dependencies (`dependencies = []`)**: 100% Python >= 3.10 standard library + native Win32 `ctypes` — zero external `pip` supply-chain risk.
+1. **Zero Third-Party Dependencies (`dependencies = []`)**: 100% Python >= 3.15 standard library + native Win32 `ctypes` — zero external `pip` supply-chain risk.
 2. **Zero External Network Egress (`127.0.0.1` Only)**: The sole HTTP client (`ConnectRpcClient`) enforces `host == "127.0.0.1"` in `__init__` and performs read-only status queries against the running local official language server. **Zero bytes are ever sent to Google or any external server.**
 3. **Zero Credential Access & Strict Local Privacy Boundaries**:
    - Never requests OAuth authorization, and **never** reads `state.vscdb`, Windows DPAPI/Keychain, browser cookies, or tokens; proxy environment URLs are sanitized via `urllib.parse.urlsplit` to strip credentials (`userinfo`, query, fragment);
@@ -46,13 +46,13 @@ Get-ChildItem .\acerola_orion -Recurse -Filter *.py | Select-String -Pattern "HT
 
 1. **Orion-Telemetry (`acerola_orion/telemetry.py`)**
    - Win32 `CreateToolhelp32Snapshot` process-tree inspection + `127.0.0.1` local Connect-RPC read-only status queries (`GetUserStatus`, `GetLoadCodeAssist`, `RetrieveUserQuotaSummary`) for 7-decimal `gemini-5h`, `gemini-weekly`, `3p-5h`, and `3p-weekly` remaining quota, disambiguating `100.000%` untouched standby windows from active reset countdowns;
-   - Lock-free `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` incremental `(file_id, offset)` log cursor separating main-turn `HTTP 429/503` throttling from auxiliary sidecar/title `429` noise while tracking sidecar monitor (`sir_flash_lite` / `severe_internal_risks_agy`) latency and sanitizing proxy URLs via `urlsplit`.
+   - Lock-free `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` incremental `(file_id, offset)` log cursor separating main-turn `HTTP 429/503` throttling from auxiliary sidecar/title `429` noise while tracking local log-monitor latency and sanitizing proxy URLs via `urlsplit`.
 2. **Orion-CacheRadar & 200K 2x Pricing Alert (`acerola_orion/cache_radar.py`)**
    - **100% Passive Zero-Egress Prompt KV Cache Thermometer**: Reads only the trailing `16KB` of `transcript.jsonl` via lock-free shared handles when `(mtime_ns, size)` changes (with no stale negative missing-file cache) to compute live context volume, cache hit rate, and a calibrated **250s (4m10s) cache warmth countdown**;
    - **200K 2x Pricing Tier Early Warning**: Tracks approaching (`180K–200K`) and active (`>=200K`) 2x double-billing context thresholds with one-click `/compact` clipboard copy across the desktop console, draggable frameless floating capsule HUD (`smart` / `always` / `off`), and system tray menu; supports `smart_guard`, `latest`, and manual `pinned` targeting modes.
 3. **Orion-Ledger & Local Rate Estimator (`acerola_orion/ledger.py`)**
    - Strictly privacy-isolated incremental SQLite indexer over `brain/<uuid>/.system_generated/logs/transcript.jsonl` and `annotations/<uuid>.pbtxt` with cross-process file locking, SHA-256 incremental prefix verification, and sanitized session titles;
-   - Daily, per-model-family (`4C`, `4N` / **Gemini 4 Neon**, `4A`, `4H`, `Flash`, `Claude`, `GPT-OSS`), and per-session token tables comparing `1.0x` standard API USD, `0.5x` promotional USD, and `1.5x` local preset weight estimates (user-visible estimation only);
+   - Daily, per-model-family (`4C`, `4N` / **Gemini 4 Neon**, `4H`, `Claude`, `GPT-OSS`), and per-session token tables comparing `1.0x` standard API USD, `0.5x` promotional USD, and `1.5x` local preset weight estimates (user-visible estimation only);
    - Pairs 7-decimal quota watermarks against matched local step deltas (including dedicated `p3_5h_drop_pct` tracking and even-count median aggregation) to highlight unmatched-step quota drops and estimate implied pool capacity.
 4. **Orion-Vault — Append-Only Conversation Time-Vault (`acerola_orion/vault.py` & `acerola_orion/vault_hook.py`)**
    - **Local-Only Deletion Protection**: Incrementally backs up `conversations/<uuid>.db` (via SQLite Online Backup + gzip), `conversation_summaries.db` rows (including `raw_summary`), `annotations/<uuid>.pbtxt`, and text/SVG artifacts under `brain/<uuid>/` without ever mirroring client deletions;
@@ -77,7 +77,7 @@ The bare microkernel maintains **0 third-party dependencies** (`dependencies = [
 
 ### 🛠️ Bundled Companion Antigravity Skills & Hooks Suite (Opt-In & Reversible)
 
-The repository bundles 18 official plain-text auditable companion assets under `acerola_orion/integrations/antigravity/` — including the `acerola-orion` global plugin (`acerola-orion` & `orion-vault` skills), global skills (`session-recall`, `kv-keepalive`), workspace plugins (`eoq-task-relay` with `task-decomposer` & `stage-handoff`, `engineering-core` with `version-seal` & optional `rules/AGENTS.md`), and built-in `eoq_hook` / `vault` hook templates:
+The repository bundles official plain-text auditable companion assets under `acerola_orion/integrations/antigravity/` — including the `acerola-orion` global plugin (`acerola-orion` & `orion-vault` skills), global skills (`session-recall`, `kv-keepalive`), workspace plugins (`eoq-task-relay` with `task-decomposer` & `stage-handoff`, `engineering-core` with optional `rules/AGENTS.md`), and built-in `eoq_hook` / `vault` hook templates:
 
 - **100% Opt-In & Non-Destructive (`acerola-orion companion`)**: Nothing in `~/.gemini/config/` is ever modified automatically. Use `acerola-orion companion status | install | uninstall` (with `--workspace <path>`, `--include-rules`, `--no-hooks`, `--no-global-skills`, `--force`, `--remove-global`, `--remove-workspace`) to inspect, merge-install, or cleanly remove Orion-managed entries without disturbing existing user hooks or files.
 
@@ -154,3 +154,9 @@ python -m unittest discover -s tests -v
 Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`) — **free for personal, educational, and noncommercial use; commercial use, paid SaaS, bundling, or resale of the code or `assets/` artwork is strictly prohibited** without prior written authorization from zanex-dev.
 
 `Required Notice: Copyright (c) 2026 zanex (zanex-dev) (https://github.com/zanex-dev/acerola-orion)`
+
+## Optional extras
+
+The core retains neutral context-budget protection, a read-only Pulse/MCP interface, local quota-rate arithmetic, configuration export, and managed process-guard launchers. The [EOQ handoff guide](docs/EOQ_HANDOFF_GUIDE.md) describes the state machine and handoff protocol.
+
+Three transparent opt-in packs are distributed separately: [Safety Guard](extras/orion-safety-guard/README.md) for command review, [Dev Toolkit](extras/orion-dev-toolkit/README.md) for outlines and methodology, and [Shinobu Bridge](extras/orion-shinobu-bridge/README.md) for local loopback integration. Each README lists permissions, enablement, and independent tests. Companion does not install these packs.
