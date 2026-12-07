@@ -8,7 +8,7 @@ cache radar (`cache_radar`), and daemon guard (`guillotine`).
 from __future__ import annotations
 
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import io
 import json
 import logging
@@ -280,7 +280,7 @@ class CoreHooksTestSuite(unittest.TestCase):
         ann.mkdir(parents=True)
         cid = "12345678-1234-4123-8123-123456789abc"
         now_ep = 1_800_000_000.0
-        iso = datetime.fromtimestamp(now_ep - 30.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        iso = datetime.fromtimestamp(now_ep - 30.0, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         logs_dir = brain / cid / ".system_generated" / "logs"
         logs_dir.mkdir(parents=True)
         (ann / f"{cid}.pbtxt").write_text('title: "Radar Hook Session"\n', encoding="utf-8")

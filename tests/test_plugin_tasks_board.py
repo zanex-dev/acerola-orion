@@ -6,6 +6,7 @@ and the `tasks_board` plugin (`_helpers`, `workspace_prefs`, `task_board`, `task
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sys
@@ -249,6 +250,369 @@ class TestTaskBoardEngine(unittest.TestCase):
             # Prompt builders
             self.assertIn("task-decomposer", task_board.build_decompose_prompt(ws, "新增导出"))
             self.assertIn("stage-handoff", task_board.build_handoff_prompt(ws, "阶段收口"))
+
+    def test_parse_depends_ranges_and_real_world_formats(self) -> None:
+        parse = task_board._parse_depends_cell
+        # Range syntaxes (tilde, fullwidth tilde, hyphen with prefix, en/em dash, dots, CJK, spaces, backticks)
+        expected_1_to_4 = ["T01", "T02", "T03", "T04"]
+        for expr in (
+            "T01~T04",
+            "T01 ~ T04",
+            "`T01` ~ `T04`",
+            "T01～T04",
+            "T01~04",
+            "T01-T04",
+            "T01 - T04",
+            "T01–T04",
+            "T01—T04",
+            "T01..T04",
+            "T01...T04",
+            "T01至T04",
+            "T01 到 T04",
+            "T01 to T04",
+            "T01~T04 全部 [x]",
+            "T01~T04（全部）",
+            "全部（T01~T04）",
+        ):
+            self.assertEqual(parse(expr), expected_1_to_4, f"failed for {expr!r}")
+
+        # Mixed ranges, connectors, annotations, zero-padding preservation
+        self.assertEqual(parse("T01~T03, T05 + T07-T08 & T10 和 T11"), ["T01", "T02", "T03", "T05", "T07", "T08", "T10", "T11"])
+        self.assertEqual(parse("T01（核心），T02 (待验证)"), ["T01", "T02"])
+        self.assertEqual(parse("T1~T3"), ["T1", "T2", "T3"])
+        self.assertEqual(parse("T001~T003"), ["T001", "T002", "T003"])
+
+        # No-dependency phrasings
+        for empty_expr in ("", "-", "—", "无", "无依赖", "暂无", "None", "无（P1 可并行）", "None (parallel)"):
+            self.assertEqual(parse(empty_expr), [], f"expected empty for {empty_expr!r}")
+
+        # Safety guards: hyphenated subtask IDs, mismatched prefix, reversed/excessive range, standalone modifier fail closed
+        self.assertEqual(parse("T1-2"), ["T1-2"])
+        self.assertEqual(parse("PHASE-1"), ["PHASE-1"])
+        self.assertEqual(parse("T01-A03"), ["T01-A03"])
+        self.assertEqual(parse("T04~T01"), ["T04~T01"])
+        self.assertEqual(parse("T01~T9999"), ["T01~T9999"])
+        self.assertEqual(parse("全部"), ["全部"])
+
+    def test_scan_pack_unlocks_range_dependency_and_markdown_link(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "range_ws"
+            pack_dir = ws / ".agents" / "tasks" / "20261129_0400_range_demo"
+            pack_dir.mkdir(parents=True, exist_ok=True)
+            for name in ("T01.md", "T02.md", "T03.md", "T04.md"):
+                (pack_dir / name).write_text(f"# {name}\n", encoding="utf-8")
+            (pack_dir / "PLAN.md").write_text(
+                "\n".join(
+                    [
+                        "# PLAN — 区间依赖解析验证",
+                        "| 状态 | 编号 | 任务卡 | 依赖 | 并行组 | 建议模型 | 一句话目标 |",
+                        "|---|---|---|---|---|---|---|",
+                        "| [x] | **T01** | [T01.md](T01.md) | 无（P1） | P1 | Flash | 卡一 |",
+                        "| [x] | T02 | [T02.md](T02.md) | 无 | P1 | Flash | 卡二 |",
+                        "| [x] | T03 | [T03.md](T03.md) | 无 | P1 | Flash | 卡三 |",
+                        "| [ ] | T04 | [T04.md](T04.md) | T01~T03 | P2 | Flash | 终检卡 |",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            snap = task_board.scan_task_board([ws])
+            self.assertEqual(len(snap.packs), 1)
+            pack = snap.packs[0]
+            self.assertEqual((pack.done_count, pack.total_count, pack.ready_count), (3, 4, 1))
+            by_id = {c.task_id: c for c in pack.tasks}
+            self.assertIn("T01", by_id)
+            self.assertEqual(by_id["T01"].filename, "T01.md")
+            self.assertTrue(by_id["T01"].file_path.endswith("T01.md"))
+            self.assertEqual(by_id["T04"].depends_on, ["T01", "T02", "T03"])
+            self.assertEqual(by_id["T04"].blocked_by, [])
+            self.assertTrue(by_id["T04"].is_ready)
+
+
+class TestTaskBoardLiveEngine(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.workspace = Path(temp.name)
+        pack_dir = self.workspace / ".agents" / "tasks" / "live_demo"
+        pack_dir.mkdir(parents=True)
+        self.plan = pack_dir / "PLAN.md"
+        self.plan.write_text(
+            "# 实时任务包\n"
+            "| 状态 | 编号 | 任务卡 | 依赖 | 并行组 | 建议模型 | 一句话目标 |\n"
+            "|---|---|---|---|---|---|---|\n"
+            "| [x] | T01 | T01.md | - | P1 | high | 已验收 |\n"
+            "| [ ] | T02 | T02.md | T01 | P2 | high | 运行中 |\n"
+            "| [ ] | T03 | T03.md | T02 | P3 | high | 等待 |\n"
+            "| [ ] | T04 | T04.md | - | P3 | high | 等待 |\n",
+            encoding="utf-8",
+        )
+        self.live_json = pack_dir / ".task_live.json"
+        self.live_log = pack_dir / ".task_live.log"
+        self.live_json.write_text(
+            json.dumps(
+                {
+                    "status": "running", "pid": 123, "active_card": "T02", "phase": "verify",
+                    "attempt": 2, "max_attempts": 3, "last_activity": "正在运行单测",
+                    "updated_at": 1700000020.0, "live_log": str(self.workspace / "untrusted.log"),
+                    "completed_cards": {"T01": "worker_failed", "T03": "worker_done", "T04": "worker_failed"},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        self.live_log.write_text("最新动作\n", encoding="utf-8")
+        for i, path in enumerate((self.plan, self.live_json, self.live_log)):
+            os.utime(path, (1700000000.0 + i, 1700000000.0 + i))
+
+    def test_running_pack_reads_metadata_and_only_uses_sibling_log(self) -> None:
+        with patch.object(task_board, "_is_pid_alive", return_value=True) as pid_alive:
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+        pid_alive.assert_called_once_with(123)
+        self.assertEqual((pack.live_status, pack.live_card_id, pack.live_phase), ("running", "T02", "verify"))
+        self.assertEqual((pack.live_attempt, pack.live_activity), ("2/3", "正在运行单测"))
+        self.assertEqual(pack.live_updated_at, 1700000020.0)
+        self.assertEqual(pack.live_log_path, str(self.live_log))
+        self.assertEqual(pack.mtime, self.live_log.stat().st_mtime)
+        self.assertEqual((pack.tasks[1].live_state, pack.tasks[1].live_detail), ("running", "正在运行单测"))
+
+    def test_dead_pid_changes_only_in_memory(self) -> None:
+        paths = (self.plan, self.live_json, self.live_log)
+        before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in paths]
+        before_entries = set(self.plan.parent.iterdir())
+        with patch.object(task_board, "_is_pid_alive", return_value=False):
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+        self.assertEqual(pack.live_status, "interrupted")
+        self.assertEqual(pack.tasks[1].live_state, "interrupted")
+        self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in paths], before)
+        self.assertEqual(set(self.plan.parent.iterdir()), before_entries)
+
+    def test_worker_results_do_not_override_plan_acceptance_or_dependencies(self) -> None:
+        with patch.object(task_board, "_is_pid_alive", return_value=True):
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+        accepted, active, pending_review, failed = pack.tasks
+        self.assertEqual((accepted.status, accepted.live_state), ("done", ""))
+        self.assertEqual(pending_review.live_state, "worker_done")
+        self.assertEqual(failed.live_state, "worker_failed")
+        self.assertEqual(pack.done_count, 1)
+        self.assertEqual(pending_review.blocked_by, [active.task_id])
+
+    def test_live_json_limit_and_invalid_payload(self) -> None:
+        payload = self.live_json.read_bytes()
+        at_limit = payload.ljust(65536, b" ")
+        with patch.object(task_board, "_is_pid_alive", return_value=True) as pid_alive:
+            self.live_json.write_bytes(at_limit)
+            self.assertEqual(task_board.scan_task_board([self.workspace]).packs[0].live_status, "running")
+            for invalid in (at_limit + b" ", b"[{}]", b"{invalid json"):
+                with self.subTest(size=len(invalid)):
+                    self.live_json.write_bytes(invalid)
+                    self.assertEqual(task_board.scan_task_board([self.workspace]).packs[0].live_status, "")
+        pid_alive.assert_called_once_with(123)
+
+    def test_malformed_optional_fields_keep_valid_session_state(self) -> None:
+        state = json.loads(self.live_json.read_text(encoding="utf-8"))
+        state.update(updated_at=10**400, phase=["verify"], completed_cards={"T03": {}})
+        self.live_json.write_text(json.dumps(state), encoding="utf-8")
+        with patch.object(task_board, "_is_pid_alive", return_value=True):
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+        self.assertEqual((pack.live_status, pack.live_phase, pack.live_updated_at), ("running", "", 0.0))
+        self.assertEqual(pack.tasks[2].live_state, "")
+
+    def test_live_sidecars_cannot_escape_workspace(self) -> None:
+        realpath = os.path.realpath
+
+        def redirect_live_paths(path):
+            if Path(path) in (self.live_json, self.live_log):
+                return str(self.workspace.parent / Path(path).name)
+            return realpath(path)
+
+        with patch.object(task_board.os.path, "realpath", side_effect=redirect_live_paths):
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+            self.assertEqual((pack.live_status, pack.live_log_path), ("", ""))
+            self.assertEqual(task_board.resolve_task_live_log(pack), "")
+
+    def test_enhanced_live_json_parses_parallel_cards_alerts_and_details(self) -> None:
+        self.live_json.write_text(
+            json.dumps(
+                {
+                    "status": "running",
+                    "pid": 123,
+                    "active_card": "T03",
+                    "phase": "verify",
+                    "attempt": 3,
+                    "max_attempts": 3,
+                    "model": "gpt-6-astra",
+                    "last_activity": "T03 正在跑单测",
+                    "updated_at": 1700000050.0,
+                    "active_cards": {
+                        "T02": {
+                            "phase": "build",
+                            "attempt": 1,
+                            "max_attempts": 3,
+                            "model": "gpt-6.1-sol",
+                            "gate_alerts": ["unplanned file touched: extra.py"],
+                            "recent_actions": ["读取卡片", "修改 task_board.py"],
+                        },
+                        "T03": {
+                            "phase": "verify",
+                            "attempt": 3,
+                            "max_attempts": 3,
+                            "model": "gpt-6-astra",
+                            "gate_alerts": [],
+                            "recent_actions": ["切回兜底模型", "运行 unittest"],
+                        },
+                    },
+                    "card_details": {
+                        "T01": {
+                            "status": "failed",
+                            "model": "gpt-6.1-sol",
+                            "attempt": 2,
+                            "max_attempts": 3,
+                            "gate_alerts": ["should not override accepted card"],
+                        },
+                        "T04": {
+                            "status": "failed",
+                            "phase": "failed",
+                            "model": "gpt-6-astra",
+                            "attempt": 3,
+                            "max_attempts": 3,
+                            "gate_alerts": ["max_added_lines exceeded (420 > 300)", "verify failed"],
+                            "recent_actions": ["运行验收命令失败", "导出 T04_failed.diff"],
+                            "summary": "验收命令返回非零退出码",
+                        },
+                    },
+                    "completed_cards": {"T01": "failed", "T04": "failed"},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        with patch.object(task_board, "_is_pid_alive", return_value=True):
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+
+        accepted, card2, card3, failed = pack.tasks
+        # Accepted [x] card stays clean
+        self.assertEqual((accepted.status, accepted.live_state, accepted.live_model), ("done", "", ""))
+        self.assertEqual(accepted.live_gate_alerts, [])
+
+        # Parallel running cards keep independent model/attempt/phase/alerts/actions
+        self.assertEqual((card2.live_state, card2.live_model, card2.live_attempt, card2.live_phase),
+                         ("running", "gpt-6.1-sol", "1/3", "build"))
+        self.assertEqual(card2.live_gate_alerts, ["unplanned file touched: extra.py"])
+        self.assertEqual(card2.live_recent_actions, ["读取卡片", "修改 task_board.py"])
+        self.assertEqual(card2.live_detail, "修改 task_board.py")
+
+        self.assertEqual((card3.live_state, card3.live_model, card3.live_attempt, card3.live_phase),
+                         ("running", "gpt-6-astra", "3/3", "verify"))
+        self.assertEqual(card3.live_gate_alerts, [])
+        self.assertEqual(card3.live_detail, "运行 unittest")
+
+        # Finished failed card gets details from card_details
+        self.assertEqual((failed.live_state, failed.live_model, failed.live_attempt, failed.live_phase),
+                         ("worker_failed", "gpt-6-astra", "3/3", "failed"))
+        self.assertEqual(len(failed.live_gate_alerts), 2)
+        self.assertEqual(failed.live_detail, "验收命令返回非零退出码")
+        self.assertEqual(failed.live_recent_actions, ["运行验收命令失败", "导出 T04_failed.diff"])
+
+        card_dict = card2.to_dict()
+        self.assertEqual(card_dict["live_model"], "gpt-6.1-sol")
+        self.assertEqual(card_dict["live_attempt"], "1/3")
+        self.assertEqual(card_dict["live_gate_alerts"], ["unplanned file touched: extra.py"])
+
+    def test_enhanced_live_json_missing_context_and_malformed_nested_fields(self) -> None:
+        self.live_json.write_text(
+            json.dumps(
+                {
+                    "status": "failed",
+                    "pid": 123,
+                    "active_cards": ["not-a-dict"],
+                    "card_details": {
+                        "T02": {
+                            "status": "missing_context",
+                            "phase": "missing_context",
+                            "model": "gpt-6.1-sol",
+                            "attempt": 1,
+                            "max_attempts": 3,
+                            "gate_alerts": ["missing_context_report", 999, ""],
+                            "recent_actions": ["a1", "a2", "a3", "a4", "a5", "a6"],
+                        },
+                        "T03": "bad-entry",
+                    },
+                    "completed_cards": {"T02": "missing_context"},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        with patch.object(task_board, "_is_pid_alive", return_value=False):
+            pack = task_board.scan_task_board([self.workspace]).packs[0]
+
+        card2 = pack.tasks[1]
+        self.assertEqual(card2.live_state, "worker_failed")
+        self.assertEqual(card2.live_phase, "missing_context")
+        self.assertEqual(card2.live_model, "gpt-6.1-sol")
+        self.assertEqual(card2.live_attempt, "1/3")
+        self.assertEqual(card2.live_gate_alerts, ["missing_context_report"])
+        self.assertEqual(card2.live_recent_actions, ["a2", "a3", "a4", "a5", "a6"])
+        self.assertEqual(card2.live_detail, "a6")
+        self.assertEqual(pack.tasks[2].live_state, "")
+
+    def test_task_board_tab_live_formatters_render_model_attempt_alerts_and_emergency(self) -> None:
+        from acerola_orion.plugins.task_board_tab import format_card_live_detail, format_card_live_status
+
+        running_card = task_board.TaskCardItem(
+            task_id="T02", status="pending", status_symbol="[ ]", filename="T02.md", file_path="",
+            depends_on=[], parallel_group="P2", recommended_model="high", goal="实现功能",
+            is_ready=True, blocked_by=[], execute_prompt="",
+            live_state="running", live_phase="verify", live_model="gpt-6.1-sol",
+            live_attempt="2/3", live_gate_alerts=["diff limit warning"],
+            live_recent_actions=["改完代码", "跑单测中"], live_detail="跑单测中",
+        )
+        st_lbl, tag = format_card_live_status(running_card)
+        self.assertIn("gpt-6.1-sol", st_lbl)
+        self.assertIn("2/3", st_lbl)
+        self.assertIn("验收中", st_lbl)
+        self.assertIn("1告警", st_lbl)
+        self.assertEqual(tag, "worker_failed")
+
+        detail_txt, tone = format_card_live_detail(running_card)
+        self.assertIn("gpt-6.1-sol", detail_txt)
+        self.assertIn("2/3", detail_txt)
+        self.assertIn("diff limit warning", detail_txt)
+        self.assertIn("跑单测中", detail_txt)
+        self.assertEqual(tone, "ACCENT_AMBER")
+
+        failed_card = task_board.TaskCardItem(
+            task_id="T04", status="pending", status_symbol="[ ]", filename="T04.md", file_path="",
+            depends_on=[], parallel_group="P3", recommended_model="high", goal="验收",
+            is_ready=True, blocked_by=[], execute_prompt="",
+            live_state="worker_failed", live_phase="missing_context", live_model="gpt-6-astra",
+            live_attempt="3/3", live_gate_alerts=["stop-loss triggered"],
+            live_recent_actions=["导出失败补丁"], live_detail="缺少上下文",
+        )
+        f_lbl, f_tag = format_card_live_status(failed_card)
+        self.assertIn("失败急诊", f_lbl)
+        self.assertIn("gpt-6-astra", f_lbl)
+        self.assertIn("3/3", f_lbl)
+        self.assertIn("缺料", f_lbl)
+        self.assertEqual(f_tag, "worker_failed")
+
+        f_detail, f_tone = format_card_live_detail(failed_card)
+        self.assertIn("失败急诊", f_detail)
+        self.assertIn("T04_failed.diff", f_detail)
+        self.assertIn("stop-loss triggered", f_detail)
+        self.assertEqual(f_tone, "ACCENT_ROSE")
+
+        # Legacy card (without live_model / live_phase) still falls back to pack-level metadata
+        legacy_card = task_board.TaskCardItem(
+            task_id="T05", status="pending", status_symbol="[ ]", filename="T05.md", file_path="",
+            depends_on=[], parallel_group="P1", recommended_model="standard", goal="旧版兼容",
+            is_ready=True, blocked_by=[], execute_prompt="",
+            live_state="running", live_detail="旧版日志",
+        )
+        l_lbl, l_tag = format_card_live_status(legacy_card, pack_live_phase="build", pack_live_attempt="1/2")
+        self.assertIn("1/2", l_lbl)
+        self.assertIn("施工中", l_lbl)
+        self.assertEqual(l_tag, "in_progress")
 
 
 class TestTasksPluginContract(unittest.TestCase):

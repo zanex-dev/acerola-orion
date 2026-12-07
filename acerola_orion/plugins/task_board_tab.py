@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import os
+import subprocess
 import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
@@ -25,6 +26,7 @@ from .task_board import (
     build_execute_task_prompt,
     build_handoff_prompt,
     build_resume_checkpoint_prompt,
+    resolve_task_live_log,
     scan_task_board,
 )
 
@@ -47,6 +49,112 @@ _CHECKPOINT_KIND_LABELS: Dict[str, str] = {
     "cold_rescue": "🧊 冷启救援",
     "note": "📝 笔记",
 }
+
+_LIVE_PHASE_LABELS = {
+    "build": "施工中",
+    "verify": "验收中",
+    "review": "初审中",
+    "rework": "返工中",
+    "handoff": "交卷中",
+    "done": "已完成",
+    "failed": "失败",
+    "missing_context": "缺料",
+    "gate": "门禁",
+    "escalate": "急诊",
+}
+_LIVE_CARD_LABELS = {
+    "interrupted": ("⚠️ 中断", "in_progress"),
+    "worker_done": ("☑️ 待终审", "in_progress"),
+    "worker_failed": ("🚨 失败急诊", "worker_failed"),
+}
+
+
+def format_card_live_status(
+    card: TaskCardItem,
+    pack_live_phase: str = "",
+    pack_live_attempt: str = "",
+) -> Tuple[str, str]:
+    """Thin-shell view formatter for the card list status column."""
+    if card.status == "done":
+        return "✅ [x] 已验收", "done"
+    if card.live_state == "running":
+        phase_key = card.live_phase or pack_live_phase
+        phase = _LIVE_PHASE_LABELS.get(phase_key, phase_key or "运行中")
+        attempt = card.live_attempt or pack_live_attempt
+        stage = f"{phase}/⚠️{len(card.live_gate_alerts)}告警" if card.live_gate_alerts else phase
+        parts = [p for p in (card.live_model, attempt, stage) if p]
+        tag = "worker_failed" if card.live_gate_alerts else "in_progress"
+        return f"⚡ {' · '.join(parts)}", tag
+    if card.live_state in _LIVE_CARD_LABELS:
+        base_lbl, tag = _LIVE_CARD_LABELS[card.live_state]
+        phase = _LIVE_PHASE_LABELS.get(card.live_phase, card.live_phase) if card.live_phase else ""
+        stage_parts = []
+        if card.live_state == "worker_failed" and phase and phase not in ("失败", "已完成"):
+            stage_parts.append(phase)
+        elif card.live_state == "interrupted" and phase:
+            stage_parts.append(phase)
+        if card.live_gate_alerts:
+            stage_parts.append(f"⚠️{len(card.live_gate_alerts)}告警")
+        stage = "/".join(stage_parts)
+        meta = [p for p in (card.live_model, card.live_attempt, stage) if p]
+        if meta:
+            return f"{base_lbl} · {' · '.join(meta)}", tag
+        return base_lbl, tag
+    if card.status == "in_progress":
+        return ("🟠 [~] 依赖未满" if card.blocked_by else "🔄 [~] 进行中"), "in_progress"
+    if card.is_ready:
+        return "🟢 [ ] 就绪", "ready"
+    return "🔒 [ ] 待依赖", "blocked"
+
+
+def format_card_live_detail(
+    card: TaskCardItem,
+    pack_live_phase: str = "",
+    pack_live_attempt: str = "",
+) -> Tuple[str, str]:
+    """Thin-shell view formatter for selected/hovered card live detail banner."""
+    phase_key = card.live_phase or (pack_live_phase if card.live_state in ("running", "interrupted") else "")
+    phase = _LIVE_PHASE_LABELS.get(phase_key, phase_key) if phase_key else ""
+    attempt = card.live_attempt or (pack_live_attempt if card.live_state in ("running", "interrupted") else "")
+    header_parts = [f"[{card.task_id}]"]
+    if card.live_model:
+        header_parts.append(card.live_model)
+    if attempt:
+        header_parts.append(f"轮次 {attempt}")
+    if phase:
+        header_parts.append(phase)
+    segments = [" · ".join(header_parts)]
+
+    tone = "FG_MUTED"
+    if card.live_state == "worker_failed":
+        segments.append(f"🚨 失败急诊：请检查 {card.task_id}_failed.diff 与急诊病历")
+        tone = "ACCENT_ROSE"
+    elif card.live_state == "interrupted":
+        segments.append("⚠️ 后台执行已中断")
+        tone = "ACCENT_AMBER"
+    elif card.live_state == "running":
+        tone = "ACCENT_AMBER" if card.live_gate_alerts else "ACCENT_CYAN"
+    elif card.live_state == "worker_done":
+        segments.append("☑️ 后台已交卷，待终审勾选")
+        tone = "ACCENT_GREEN"
+
+    if card.live_gate_alerts:
+        preview = "；".join(card.live_gate_alerts[:2])
+        if len(card.live_gate_alerts) > 2:
+            preview = f"{preview}（+{len(card.live_gate_alerts) - 2}）"
+        segments.append(f"⚠️ 门禁告警({len(card.live_gate_alerts)}): {preview}")
+        if tone != "ACCENT_ROSE":
+            tone = "ACCENT_AMBER"
+
+    if card.live_recent_actions:
+        recent = " → ".join(card.live_recent_actions[-2:])
+        segments.append(f"最新动作: {recent}")
+    elif card.live_detail:
+        segments.append(f"最新动作: {card.live_detail}")
+    elif card.goal:
+        segments.append(card.goal)
+
+    return "  |  ".join(segments), tone
 
 
 def _short_ws_name(ws: str) -> str:
@@ -90,6 +198,7 @@ class TaskBoardTab(tk.Frame):
         self._refresh_busy: bool = False
         self._refresh_gen: int = 0
         self._pending_refresh: bool = False
+        self._live_poll_id: Optional[str] = None
 
         self._workspaces: List[str] = []
         self._snapshot: Optional[TaskBoardSnapshot] = None
@@ -97,6 +206,8 @@ class TaskBoardTab(tk.Frame):
         self._cards_by_iid: Dict[str, TaskCardItem] = {}
         self._checkpoints_by_iid: Dict[str, CheckpointItem] = {}
         self._selected_pack_dir: str = ""
+        self._selected_pack: Optional[TaskPackItem] = None
+        self._hover_card_iid: str = ""
 
         self._ws_var = tk.StringVar(value="")
         self._req_var = tk.StringVar(value="")
@@ -113,6 +224,30 @@ class TaskBoardTab(tk.Frame):
     def _on_destroy(self, event: Optional[tk.Event] = None) -> None:
         if event is None or event.widget is self:
             self._destroyed = True
+            self._cancel_live_poll()
+
+    def _cancel_live_poll(self) -> None:
+        poll_id = self._live_poll_id
+        self._live_poll_id = None
+        if poll_id is not None:
+            try:
+                self.after_cancel(poll_id)
+            except tk.TclError:
+                pass
+
+    def _sync_live_poll(self) -> None:
+        if not self._is_alive() or self._snapshot is None or not any(
+            pack.live_status == "running" for pack in self._snapshot.packs
+        ):
+            self._cancel_live_poll()
+        elif self._live_poll_id is None:
+            self._live_poll_id = self.after(2500, self._poll_live)
+
+    def _poll_live(self) -> None:
+        self._live_poll_id = None
+        self._sync_live_poll()
+        if self._live_poll_id is not None:
+            self.refresh_async(silent=True)
 
     def _is_alive(self) -> bool:
         if self._destroyed:
@@ -397,7 +532,7 @@ class TaskBoardTab(tk.Frame):
         mid_hdr.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
         tk.Label(
             mid_hdr,
-            text="📦 拆解任务包与原子卡片（左选任务包联动右侧卡片 · 双击未完成卡直接复制执行指令）",
+            text="📦 拆解任务包与原子卡片",
             bg=p["BG_ROOT"],
             fg=p["ACCENT_ROSE"],
             font=("Microsoft YaHei UI", 9, "bold"),
@@ -416,6 +551,23 @@ class TaskBoardTab(tk.Frame):
             font=("Microsoft YaHei UI", 9, "bold"),
             cursor="hand2",
         ).pack(side=tk.RIGHT)
+        self._live_log_button = tk.Button(
+            mid_hdr,
+            text="👁️ 实时透视窗",
+            command=self._open_live_log,
+            bg=p["BG_CARD_ALT"],
+            fg=p["FG_TEXT"],
+            activebackground=p["BG_CARD"],
+            activeforeground=p["FG_TEXT"],
+            disabledforeground=p["FG_MUTED"],
+            state=tk.DISABLED,
+            relief="flat",
+            padx=10,
+            pady=2,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            cursor="hand2",
+        )
+        self._live_log_button.pack(side=tk.RIGHT, padx=(0, 6))
 
         pack_cols = ("progress", "ready", "title", "workspace")
         pack_headers = [
@@ -430,20 +582,38 @@ class TaskBoardTab(tk.Frame):
 
         card_cols = ("status", "task_id", "deps", "group", "model", "goal")
         card_headers = [
-            ("status", "状态", 105, "center"),
+            ("status", "实时状态", 200, "w"),
             ("task_id", "编号", 55, "center"),
-            ("deps", "依赖", 80, "center"),
-            ("group", "并行组", 60, "center"),
-            ("model", "建议模型", 80, "center"),
-            ("goal", "一句话目标", 260, "w"),
+            ("deps", "依赖", 75, "center"),
+            ("group", "并行组", 56, "center"),
+            ("model", "建议模型", 76, "center"),
+            ("goal", "一句话目标", 240, "w"),
         ]
         cards_wrap, self.tree_cards = self._create_scrolled_treeview(mid, card_cols, card_headers, height=7)
         cards_wrap.grid(row=1, column=1, sticky="nsew")
         self.tree_cards.tag_configure("done", foreground=p["ACCENT_GREEN"])
         self.tree_cards.tag_configure("ready", foreground=p["ACCENT_CYAN"])
         self.tree_cards.tag_configure("in_progress", foreground=p["ACCENT_AMBER"])
+        self.tree_cards.tag_configure("worker_failed", foreground=p["ACCENT_ROSE"])
         self.tree_cards.tag_configure("blocked", foreground=p["FG_MUTED"])
+        self.tree_cards.bind("<<TreeviewSelect>>", self._on_card_selected)
+        self.tree_cards.bind("<Motion>", self._on_card_hover)
+        self.tree_cards.bind("<Leave>", self._on_card_leave)
         self.tree_cards.bind("<Double-1>", self._on_card_double_click)
+
+        self._lbl_card_detail = tk.Label(
+            mid,
+            text="📌 选中或悬停卡片可查看模型、轮次、门禁告警与最新动作",
+            bg=p["BG_CARD"],
+            fg=p["FG_MUTED"],
+            font=("Microsoft YaHei UI", 8),
+            anchor="w",
+            justify=tk.LEFT,
+            padx=8,
+            pady=3,
+            wraplength=760,
+        )
+        self._lbl_card_detail.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
 
         # Section 3: Checkpoints / Handoff Relay List
         btm = tk.Frame(body, bg=p["BG_ROOT"])
@@ -495,7 +665,9 @@ class TaskBoardTab(tk.Frame):
         if not self._is_alive():
             return
         try:
-            self.lbl_feedback.configure(wraplength=max(380, int(event.width) - 36))
+            wrap = max(380, int(event.width) - 36)
+            self.lbl_feedback.configure(wraplength=wrap)
+            self._lbl_card_detail.configure(wraplength=wrap)
         except tk.TclError:
             pass
 
@@ -707,17 +879,27 @@ class TaskBoardTab(tk.Frame):
             for idx, pack in enumerate(snapshot.packs):
                 iid = f"pack_{idx}"
                 prog = f"{pack.done_count}/{pack.total_count}"
-                if pack.ready_count > 0:
+                if pack.live_status == "running":
+                    running_n = sum(1 for t in pack.tasks if t.live_state == "running")
+                    ready_lbl = f"⚡ {running_n}卡运行" if running_n > 1 else "⚡ 运行"
+                elif pack.live_status == "interrupted":
+                    ready_lbl = "⚠️ 中断"
+                elif pack.live_status == "failed":
+                    ready_lbl = "🚨 急诊"
+                elif pack.ready_count > 0:
                     ready_lbl = f"🟢 {pack.ready_count} 可干"
                 elif pack.total_count > 0 and pack.done_count >= pack.total_count:
                     ready_lbl = "✅ 完成"
                 else:
                     ready_lbl = "0"
+                title = pack.title or pack.pack_id
+                if pack.live_activity:
+                    title = f"{title} · ⟨{pack.live_activity}⟩"
                 self.tree_packs.insert(
                     "",
                     tk.END,
                     iid=iid,
-                    values=(prog, ready_lbl, pack.title or pack.pack_id, _short_ws_name(pack.workspace)),
+                    values=(prog, ready_lbl, title, _short_ws_name(pack.workspace)),
                 )
                 self._packs_by_iid[iid] = pack
                 if not first_pack_iid:
@@ -730,7 +912,6 @@ class TaskBoardTab(tk.Frame):
                 self.tree_packs.selection_set(chosen_iid)
                 self.tree_packs.focus(chosen_iid)
                 chosen_pack = self._packs_by_iid[chosen_iid]
-                self._selected_pack_dir = chosen_pack.pack_dir
                 self._render_cards_for_pack(chosen_pack)
             else:
                 self._selected_pack_dir = ""
@@ -782,37 +963,74 @@ class TaskBoardTab(tk.Frame):
             self._set_feedback(summary, color=color)
         except tk.TclError:
             self._destroyed = True
+        self._sync_live_poll()
 
     def _clear_cards(self) -> None:
         if not self._is_alive():
             return
         try:
             self.tree_cards.delete(*self.tree_cards.get_children())
+            self._live_log_button.configure(state=tk.DISABLED)
+            self._set_card_live_detail(None)
         except tk.TclError:
             pass
+        self._selected_pack = None
+        self._hover_card_iid = ""
         self._cards_by_iid.clear()
+
+    def _set_card_live_detail(self, card: Optional[TaskCardItem], pack: Optional[TaskPackItem] = None) -> None:
+        if not self._is_alive():
+            return
+        try:
+            if card is None:
+                self._lbl_card_detail.configure(
+                    text="📌 选中或悬停卡片可查看模型、轮次、门禁告警与最新动作",
+                    fg=self._palette["FG_MUTED"],
+                )
+                return
+            pack_ref = pack or self._selected_pack
+            text, tone = format_card_live_detail(
+                card,
+                pack_live_phase=pack_ref.live_phase if pack_ref else "",
+                pack_live_attempt=pack_ref.live_attempt if pack_ref else "",
+            )
+            self._lbl_card_detail.configure(
+                text=text,
+                fg=self._palette.get(tone, self._palette["FG_MUTED"]),
+            )
+        except tk.TclError:
+            self._destroyed = True
+
+    def _default_focus_card(self, pack: TaskPackItem) -> Optional[TaskCardItem]:
+        for state in ("worker_failed", "running", "interrupted", "worker_done"):
+            for card in pack.tasks:
+                if card.live_state == state:
+                    return card
+        return pack.tasks[0] if pack.tasks else None
 
     def _render_cards_for_pack(self, pack: TaskPackItem) -> None:
         if not self._is_alive():
             return
         try:
+            selected_task_id = ""
+            if self._selected_pack_dir == pack.pack_dir:
+                selection = self.tree_cards.selection()
+                previous_card = self._cards_by_iid.get(selection[0]) if selection else None
+                if previous_card is not None:
+                    selected_task_id = previous_card.task_id
+            self._selected_pack_dir = pack.pack_dir
+            self._selected_pack = pack
+            self._hover_card_iid = ""
+            log_available = pack.live_log_path and os.name == "nt"
+            self._live_log_button.configure(state=tk.NORMAL if log_available else tk.DISABLED)
             self.tree_cards.delete(*self.tree_cards.get_children())
             self._cards_by_iid.clear()
+            selected_card: Optional[TaskCardItem] = None
             for idx, card in enumerate(pack.tasks):
                 iid = f"card_{idx}"
-                if card.status == "done":
-                    st_lbl = "✅ [x] 已验收"
-                    tag = "done"
-                elif card.status == "in_progress":
-                    st_lbl = "🟠 [~] 依赖未满" if card.blocked_by else "🔄 [~] 进行中"
-                    tag = "in_progress"
-                elif card.is_ready:
-                    st_lbl = "🟢 [ ] 就绪"
-                    tag = "ready"
-                else:
-                    st_lbl = "🔒 [ ] 待依赖"
-                    tag = "blocked"
+                st_lbl, tag = format_card_live_status(card, pack.live_phase, pack.live_attempt)
                 deps_lbl = ", ".join(card.depends_on) if card.depends_on else "-"
+                goal = f"⟨{card.live_detail}⟩ · {card.goal}" if card.live_detail else card.goal
                 self.tree_cards.insert(
                     "",
                     tk.END,
@@ -823,11 +1041,16 @@ class TaskBoardTab(tk.Frame):
                         deps_lbl,
                         card.parallel_group or "-",
                         card.recommended_model or "-",
-                        card.goal,
+                        goal,
                     ),
                     tags=(tag,),
                 )
                 self._cards_by_iid[iid] = card
+                if card.task_id == selected_task_id:
+                    self.tree_cards.selection_set(iid)
+                    self.tree_cards.focus(iid)
+                    selected_card = card
+            self._set_card_live_detail(selected_card or self._default_focus_card(pack), pack)
         except tk.TclError:
             self._destroyed = True
 
@@ -847,8 +1070,74 @@ class TaskBoardTab(tk.Frame):
         pack = self._packs_by_iid.get(sel[0])
         if pack is None:
             return
-        self._selected_pack_dir = pack.pack_dir
         self._render_cards_for_pack(pack)
+
+    def _open_live_log(self) -> None:
+        if not self._is_alive() or os.name != "nt":
+            return
+        try:
+            selected = self.tree_packs.selection()
+        except tk.TclError:
+            return
+        pack = self._packs_by_iid.get(selected[0]) if selected else None
+        log_path = resolve_task_live_log(pack) if pack is not None else ""
+        if not log_path:
+            self._set_feedback("⚠️ 所选任务包暂无实时日志", color=self._palette["ACCENT_AMBER"])
+            return
+        system_root = os.environ.get("SystemRoot")
+        if not system_root:
+            self._set_feedback("⚠️ 无法定位 Windows PowerShell", color=self._palette["ACCENT_AMBER"])
+            return
+        powershell = os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        try:
+            subprocess.Popen(
+                [
+                    powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                    "Get-Content -LiteralPath $env:ACEROLA_ORION_TASK_LIVE_LOG -Encoding UTF8 -Tail 40 -Wait",
+                ],
+                env={**os.environ, "ACEROLA_ORION_TASK_LIVE_LOG": log_path},
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+        except OSError as exc:
+            self._set_feedback(f"✗ 实时透视窗启动失败: {exc}", color=self._palette["ACCENT_ROSE"])
+
+    def _on_card_selected(self, _event: Optional[tk.Event] = None) -> None:
+        if not self._is_alive():
+            return
+        try:
+            sel = self.tree_cards.selection()
+        except tk.TclError:
+            return
+        card = self._cards_by_iid.get(sel[0]) if sel else None
+        if card is not None:
+            self._set_card_live_detail(card, self._selected_pack)
+
+    def _on_card_hover(self, event: Optional[tk.Event] = None) -> None:
+        if not self._is_alive() or event is None:
+            return
+        try:
+            row_id = self.tree_cards.identify_row(event.y)
+        except tk.TclError:
+            return
+        if not row_id or row_id == self._hover_card_iid:
+            return
+        self._hover_card_iid = row_id
+        card = self._cards_by_iid.get(row_id)
+        if card is not None:
+            self._set_card_live_detail(card, self._selected_pack)
+
+    def _on_card_leave(self, _event: Optional[tk.Event] = None) -> None:
+        if not self._is_alive():
+            return
+        self._hover_card_iid = ""
+        try:
+            sel = self.tree_cards.selection()
+        except tk.TclError:
+            return
+        card = self._cards_by_iid.get(sel[0]) if sel else None
+        if card is None and self._selected_pack is not None:
+            card = self._default_focus_card(self._selected_pack)
+        self._set_card_live_detail(card, self._selected_pack)
 
     def _on_card_double_click(self, event: Optional[tk.Event] = None) -> None:
         if not self._is_alive():

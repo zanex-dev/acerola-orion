@@ -8,7 +8,7 @@ Acerola-Orion 视觉主题、调色板与几何/布局辅助 (acerola_orion/ui/t
 from __future__ import annotations
 
 import ctypes
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import math
 import sys
 import tkinter as tk
@@ -186,12 +186,10 @@ def _compute_remaining_window_fraction(reset_iso: str, window_sec: float = 18000
         s = reset_iso.strip()
         if not s:
             return None
-        if s.endswith("Z") or s.endswith("z"):
-            s = s[:-1] + "+00:00"
         target = datetime.fromisoformat(s)
         if target.tzinfo is None:
-            target = target.replace(tzinfo=timezone.utc)
-        rem = (target - datetime.now(timezone.utc)).total_seconds()
+            target = target.replace(tzinfo=UTC)
+        rem = (target - datetime.now(UTC)).total_seconds()
         if not math.isfinite(rem) or rem < 0:
             return 0.0
         if rem > window_sec * 1.05:

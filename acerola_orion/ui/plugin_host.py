@@ -275,6 +275,13 @@ class PanelPluginHost:
                 pass
             raise
 
+        if (
+            isinstance(built_result, tk.Widget)
+            and built_result.master is tab_frame
+            and not built_result.winfo_manager()
+        ):
+            built_result.pack(fill=tk.BOTH, expand=True)
+
         full_title = str(title or norm_key)
         btn = tk.Button(
             self._app._full_nav_bar,

@@ -1,24 +1,38 @@
 # -*- coding: utf-8 -*-
 """
 Acerola-Orion 纯 stdlib 只读任务拆解与交接单接力看板引擎 (`acerola_orion/plugins/task_board.py`)
-- 严格只读（零写盘、零第三方依赖）：仅白名单扫描 `<ws>/.agents/tasks/<pack>/` 与 `<ws>/.agents/checkpoints/` 下的 `.md`
+- 严格只读（零写盘、零第三方依赖）：扫描白名单任务包与交接单的 Markdown，并读取任务包实时状态
 - 严守 agent-blindfold 隐私隔离：拒绝敏感目录、跳过媒体/隐私文件、阻断逃逸工作区边界的 symlink、单文件硬上限 256 KiB
 - 兼容解析 task-decomposer 7 列进度表与 stage-handoff 三类交接单（handoff / cold_rescue / note），并拼装极短剪贴板启动口令
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import ctypes
+from ctypes import wintypes
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
 import stat
+from sys import float_info
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 
 MAX_MD_FILE_BYTES: int = 256 * 1024  # 256 KiB single-file hard cap
+_MAX_LIVE_JSON_BYTES = 65536
+_TASK_LIVE_JSON = ".task_live.json"
+_TASK_LIVE_LOG = ".task_live.log"
+_WORKER_STATES = {
+    "done": "worker_done",
+    "failed": "worker_failed",
+    "missing_context": "worker_failed",
+    "worker_done": "worker_done",
+    "worker_failed": "worker_failed",
+}
 
 # Align with agent-blindfold isolation lists
 _SKIP_DIR_NAMES_LOWER: Set[str] = {
@@ -62,8 +76,47 @@ _CKPT_WATERMARK_RE = re.compile(
     re.MULTILINE,
 )
 _CKPT_SESSION_RE = re.compile(r"来源会话\s*[:：]\s*`?([0-9a-fA-F-]{6,64})`?")
-_DEP_SPLIT_RE = re.compile(r"[,，、;/\s]+")
-_NO_DEP_TOKENS: Set[str] = {"", "-", "—", "--", "none", "null", "n/a", "无"}
+_DEP_SPLIT_RE = re.compile(r"[,，、;/+&|\s]+")
+_NO_DEP_TOKENS: Set[str] = {"", "-", "—", "–", "--", "none", "null", "n/a", "无", "无依赖", "暂无"}
+_NO_DEP_CELL_RE = re.compile(
+    r"^(?:无依赖|无|暂无|none|null|n/a|[-—–]+)(?:\s*[（(][^）)]*[）)])?$",
+    re.IGNORECASE,
+)
+_DEP_MODIFIER_TOKENS: Set[str] = {
+    "and",
+    "all",
+    "done",
+    "[x]",
+    "和",
+    "与",
+    "及",
+    "全部",
+    "均",
+    "前置",
+    "前置依赖",
+    "依赖",
+    "完成",
+    "完成后",
+    "已完成",
+    "均完成",
+    "全部完成",
+    "已验收",
+}
+_DEP_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?P<prefix>[A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)(?P<start>\d+)"
+    r"(?:"
+    r"\s*(?:[~～–—]|\.{2,3}|至|到|\bto\b)\s*(?P<end_prefix1>[A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)?(?P<end1>\d+)"
+    r"|"
+    r"\s*-\s*(?P<end_prefix2>[A-Za-z](?:[A-Za-z0-9_]*[A-Za-z_])?)(?P<end2>\d+)"
+    r")"
+    r"(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_DEP_PAREN_RE = re.compile(r"[（(]([^）)]*)[）)]")
+_TASK_ID_LIKE_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*\d+(?![A-Za-z0-9_])")
+_MD_LINK_RE = re.compile(r"^\[[^\]]*\]\(([^)]+)\)$")
+_MAX_DEP_RANGE_EXPANSION: int = 500
 
 
 @dataclass
@@ -80,6 +133,13 @@ class TaskCardItem:
     is_ready: bool
     blocked_by: List[str]
     execute_prompt: str
+    live_state: str = ""
+    live_detail: str = ""
+    live_phase: str = ""
+    live_model: str = ""
+    live_attempt: str = ""
+    live_gate_alerts: List[str] = field(default_factory=list)
+    live_recent_actions: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -100,6 +160,13 @@ class TaskPackItem:
     total_count: int
     ready_count: int
     mtime: float
+    live_status: str = ""
+    live_card_id: str = ""
+    live_phase: str = ""
+    live_attempt: str = ""
+    live_activity: str = ""
+    live_updated_at: float = 0.0
+    live_log_path: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -224,6 +291,103 @@ def _is_within_root(target: Path, root_real_nc: str) -> bool:
     return res_nc == root_real_nc or res_nc.startswith(root_real_nc + os.sep)
 
 
+def _is_pid_alive(pid: int) -> bool:
+    if os.name != "nt" or type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32")
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    get_exit_code = kernel32.GetExitCodeProcess
+    get_exit_code.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    get_exit_code.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+
+    handle = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        exit_code = wintypes.DWORD()
+        still_active = 259
+        return bool(get_exit_code(handle, ctypes.byref(exit_code))) and exit_code.value == still_active
+    finally:
+        close_handle(handle)
+
+
+def _stat_live_file(path: Path, root_real_nc: str) -> Optional[os.stat_result]:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) and _is_within_root(path, root_real_nc) else None
+
+
+def _clean_live_text(value: Any) -> str:
+    return value.encode("utf-8", errors="replace").decode("utf-8").strip() if isinstance(value, str) else ""
+
+
+def _format_live_attempt(attempt: Any, max_attempts: Any) -> str:
+    if type(attempt) is not int or attempt <= 0:
+        return ""
+    if type(max_attempts) is int and max_attempts > 0:
+        return f"{attempt}/{max_attempts}"
+    return str(attempt)
+
+
+def _clean_live_str_list(value: Any, limit: int = 20, *, take_tail: bool = False) -> List[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: List[str] = []
+    for item in value:
+        text = _clean_live_text(item)
+        if text:
+            cleaned.append(text)
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[-limit:] if take_tail else cleaned[:limit]
+
+
+def _normalize_live_card_map(raw: Any) -> Dict[str, Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return {}
+    result: Dict[str, Dict[str, Any]] = {}
+    for card_id, entry in raw.items():
+        if isinstance(card_id, str) and isinstance(entry, dict):
+            key = _clean_live_text(card_id).upper()
+            if key:
+                result[key] = entry
+    return result
+
+
+def _read_task_live(path: Path, root_real_nc: str) -> Tuple[Dict[str, Any], float]:
+    info = _stat_live_file(path, root_real_nc)
+    if info is None or info.st_size > _MAX_LIVE_JSON_BYTES:
+        return {}, 0.0
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(_MAX_LIVE_JSON_BYTES + 1)
+        if len(raw) <= _MAX_LIVE_JSON_BYTES:
+            state = json.loads(raw.decode("utf-8-sig"))
+            if isinstance(state, dict):
+                return state, info.st_mtime
+    except (OSError, ValueError, RecursionError):
+        # An optional sidecar can disappear or contain an incomplete payload during a scan.
+        pass
+    return {}, 0.0
+
+
+def resolve_task_live_log(pack: TaskPackItem) -> str:
+    """Revalidate the task pack's fixed log path immediately before opening it."""
+    path = Path(pack.pack_dir) / _TASK_LIVE_LOG
+    try:
+        root_real_nc = os.path.normcase(os.path.realpath(pack.workspace).rstrip("\\/"))
+    except OSError:
+        return ""
+    return str(path) if _stat_live_file(path, root_real_nc) is not None else ""
+
+
 def _read_bounded_markdown(
     file_path: Path,
     root_real_nc: str,
@@ -322,21 +486,64 @@ def _parse_status_cell(cell: str) -> Tuple[str, str]:
     return "todo", "[ ]"
 
 
-def _parse_depends_cell(cell: str) -> List[str]:
+def _strip_md_inline(text: str) -> str:
+    return re.sub(r"`|\*\*|__", "", str(text or "")).strip()
+
+
+def _extract_card_filename(cell: str) -> str:
     s = _strip_code_ticks(cell).strip()
-    if s.lower() in _NO_DEP_TOKENS:
+    m = _MD_LINK_RE.match(s)
+    if m:
+        s = m.group(1).strip()
+    return _strip_code_ticks(s).strip()
+
+
+def _expand_dep_range_match(match: re.Match[str]) -> str:
+    prefix = match.group("prefix")
+    start_str = match.group("start")
+    end_prefix = match.group("end_prefix1") if match.group("end1") is not None else match.group("end_prefix2")
+    end_str = match.group("end1") if match.group("end1") is not None else match.group("end2")
+    if not end_str:
+        return match.group(0)
+    if end_prefix and end_prefix.upper() != prefix.upper():
+        return match.group(0)
+    start_num = int(start_str)
+    end_num = int(end_str)
+    if end_num < start_num or (end_num - start_num) > _MAX_DEP_RANGE_EXPANSION:
+        return match.group(0)
+    width = 1
+    if start_str.startswith("0") and len(start_str) > width:
+        width = len(start_str)
+    if end_str.startswith("0") and len(end_str) > width:
+        width = len(end_str)
+    return ", ".join(f"{prefix}{n:0{width}d}" for n in range(start_num, end_num + 1))
+
+
+def _parse_depends_cell(cell: str) -> List[str]:
+    s = _strip_md_inline(cell)
+    if s.lower() in _NO_DEP_TOKENS or _NO_DEP_CELL_RE.match(s):
         return []
-    deps: List[str] = []
+    expanded = _DEP_RANGE_RE.sub(_expand_dep_range_match, s)
+
+    def _handle_paren(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        if _TASK_ID_LIKE_RE.search(inner):
+            return f" {inner} "
+        return " "
+
+    cleaned = _DEP_PAREN_RE.sub(_handle_paren, expanded)
+    raw_tokens: List[str] = []
     seen: Set[str] = set()
-    for part in _DEP_SPLIT_RE.split(s):
-        tok = _strip_code_ticks(part).strip()
+    for part in _DEP_SPLIT_RE.split(cleaned):
+        tok = _strip_md_inline(part)
         if tok.lower() in _NO_DEP_TOKENS:
             continue
         key = tok.upper()
         if key not in seen:
             seen.add(key)
-            deps.append(tok)
-    return deps
+            raw_tokens.append(tok)
+    non_modifiers = [t for t in raw_tokens if t.lower() not in _DEP_MODIFIER_TOKENS]
+    return non_modifiers if non_modifiers else raw_tokens
 
 
 def _split_md_table_row(line: str) -> List[str]:
@@ -421,18 +628,53 @@ def _parse_plan_markdown(
                 cells = cells[:6] + [" | ".join(cells[6:])]
 
             status, symbol = _parse_status_cell(cells[0])
-            task_id = _strip_code_ticks(cells[1]).strip()
+            task_id = _strip_md_inline(cells[1])
             if not task_id:
                 continue
-            filename = _strip_code_ticks(cells[2]).strip()
+            filename = _extract_card_filename(cells[2])
             deps = _parse_depends_cell(cells[3])
             pgroup = _strip_code_ticks(cells[4]).strip() or "-"
             model = _strip_code_ticks(cells[5]).strip() or "-"
             card_goal = cells[6].strip()
             raw_rows.append((task_id, status, symbol, filename, deps, pgroup, model, card_goal))
 
+    live, live_mtime = _read_task_live(pack_dir / _TASK_LIVE_JSON, root_real_nc)
+    log_path = pack_dir / _TASK_LIVE_LOG
+    log_info = _stat_live_file(log_path, root_real_nc)
+    max_mtime = max(plan_mtime, live_mtime, log_info.st_mtime if log_info else 0.0)
+
+    def live_text(key: str) -> str:
+        return _clean_live_text(live.get(key))
+
+    live_status = live_text("status")
+    if live_status not in ("running", "done", "failed"):
+        live_status = ""
+    elif live_status == "running":
+        pid = live.get("pid")
+        if type(pid) is not int or not _is_pid_alive(pid):
+            live_status = "interrupted"
+    live_card_id = live_text("active_card")
+    live_card_key = live_card_id.upper()
+    live_phase = live_text("phase")
+    live_model = live_text("model")
+    live_activity = live_text("last_activity")
+    live_attempt = _format_live_attempt(live.get("attempt"), live.get("max_attempts"))
+    updated_at = live.get("updated_at")
+    if type(updated_at) not in (int, float) or not 0 < updated_at <= float_info.max:
+        updated_at = 0.0
+    completed = live.get("completed_cards")
+    worker_states = {
+        card_id.upper(): _WORKER_STATES[state]
+        for card_id, state in completed.items()
+        if isinstance(card_id, str) and isinstance(state, str) and state in _WORKER_STATES
+    } if isinstance(completed, dict) else {}
+    active_cards_map = _normalize_live_card_map(live.get("active_cards"))
+    card_details_map = _normalize_live_card_map(live.get("card_details"))
+    if not live_card_id and live_status in ("running", "interrupted") and active_cards_map:
+        live_card_id = next(reversed(active_cards_map))
+        live_card_key = live_card_id.upper()
+
     done_ids_upper: Set[str] = {r[0].upper() for r in raw_rows if r[1] == "done"}
-    max_mtime = plan_mtime
     pack_dir_str = str(pack_dir)
     tasks: List[TaskCardItem] = []
 
@@ -452,6 +694,70 @@ def _parse_plan_markdown(
 
         blocked_by = [d for d in deps if d.upper() not in done_ids_upper]
         is_ready = (status != "done") and (len(blocked_by) == 0)
+        live_state = ""
+        live_detail = ""
+        card_live_phase = ""
+        card_live_model = ""
+        card_live_attempt = ""
+        card_gate_alerts: List[str] = []
+        card_recent_actions: List[str] = []
+        if status != "done":
+            task_key = task_id.upper()
+            active_entry = active_cards_map.get(task_key)
+            detail_entry = card_details_map.get(task_key)
+            is_active_card = (
+                live_status in ("running", "interrupted")
+                and (active_entry is not None or task_key == live_card_key)
+            )
+            if is_active_card:
+                live_state = live_status
+                primary = active_entry or {}
+                fallback = detail_entry or {}
+                card_live_phase = (
+                    _clean_live_text(primary.get("phase"))
+                    or _clean_live_text(fallback.get("phase"))
+                    or (live_phase if task_key == live_card_key else "")
+                )
+                card_live_model = (
+                    _clean_live_text(primary.get("model"))
+                    or _clean_live_text(fallback.get("model"))
+                    or (live_model if task_key == live_card_key else "")
+                )
+                card_live_attempt = (
+                    _format_live_attempt(primary.get("attempt"), primary.get("max_attempts"))
+                    or _format_live_attempt(fallback.get("attempt"), fallback.get("max_attempts"))
+                    or (live_attempt if task_key == live_card_key else "")
+                )
+                card_gate_alerts = (
+                    _clean_live_str_list(primary.get("gate_alerts"), limit=20)
+                    or _clean_live_str_list(fallback.get("gate_alerts"), limit=20)
+                )
+                card_recent_actions = (
+                    _clean_live_str_list(primary.get("recent_actions"), limit=5, take_tail=True)
+                    or _clean_live_str_list(fallback.get("recent_actions"), limit=5, take_tail=True)
+                )
+                if card_recent_actions:
+                    live_detail = card_recent_actions[-1]
+                elif task_key == live_card_key:
+                    live_detail = live_activity
+            else:
+                live_state = worker_states.get(task_key, "")
+                if not live_state and detail_entry is not None:
+                    detail_status = _clean_live_text(detail_entry.get("status"))
+                    if detail_status in _WORKER_STATES:
+                        live_state = _WORKER_STATES[detail_status]
+                if detail_entry is not None:
+                    card_live_phase = _clean_live_text(detail_entry.get("phase"))
+                    card_live_model = _clean_live_text(detail_entry.get("model"))
+                    card_live_attempt = _format_live_attempt(
+                        detail_entry.get("attempt"), detail_entry.get("max_attempts")
+                    )
+                    card_gate_alerts = _clean_live_str_list(detail_entry.get("gate_alerts"), limit=20)
+                    card_recent_actions = _clean_live_str_list(
+                        detail_entry.get("recent_actions"), limit=5, take_tail=True
+                    )
+                    summary = _clean_live_text(detail_entry.get("summary"))
+                    live_detail = summary or (card_recent_actions[-1] if card_recent_actions else "")
         tasks.append(
             TaskCardItem(
                 task_id=task_id,
@@ -466,6 +772,13 @@ def _parse_plan_markdown(
                 is_ready=is_ready,
                 blocked_by=blocked_by,
                 execute_prompt=build_execute_task_prompt(pack_dir_str, task_id),
+                live_state=live_state,
+                live_detail=live_detail,
+                live_phase=card_live_phase,
+                live_model=card_live_model,
+                live_attempt=card_live_attempt,
+                live_gate_alerts=card_gate_alerts,
+                live_recent_actions=card_recent_actions,
             )
         )
 
@@ -487,6 +800,13 @@ def _parse_plan_markdown(
         total_count=len(tasks),
         ready_count=ready_count,
         mtime=max_mtime,
+        live_status=live_status,
+        live_card_id=live_card_id,
+        live_phase=live_phase,
+        live_attempt=live_attempt,
+        live_activity=live_activity,
+        live_updated_at=float(updated_at),
+        live_log_path=str(log_path) if log_info else "",
     )
 
 
@@ -616,10 +936,10 @@ def scan_task_board(
 ) -> TaskBoardSnapshot:
     """
     Strictly read-only whitelist scan across `workspaces` for:
-      - `<ws>/.agents/tasks/<pack>/PLAN.md` (+ referenced `T0x_*.md` mtime check)
+      - `<ws>/.agents/tasks/<pack>/PLAN.md`, optional `.task_live.json`, and card/log mtimes
       - `<ws>/.agents/checkpoints/*.md`
     Enforces agent-blindfold privacy boundaries, non-escaping symlink verification,
-    `.md`-only & `<= 256 KiB` cap, and descending `mtime` sorting.
+    bounded Markdown and live JSON reads, and descending `mtime` sorting.
     """
     try:
         ckpt_limit = max(0, int(max_checkpoints))
