@@ -28,13 +28,14 @@ class GuardLauncherTests(unittest.TestCase):
                 mock.patch.object(guard, 'stop_guard_daemon', return_value={'ok': True}):
             with mock.patch.object(guard, '_resolve_pythonw_executable', return_value='D:/old/pythonw.exe'):
                 first = guard.install_guard_autostart()
+            resolved_tmp = Path(tmp).resolve()
             path = Path(first['launcher_vbs'])
-            self.assertEqual(path.parent, Path(tmp))
+            self.assertEqual(path.parent, resolved_tmp)
             self.assertIn('D:/old/pythonw.exe', path.read_text(encoding='utf-16'))
             with mock.patch.object(guard, '_resolve_pythonw_executable', return_value='D:/new/pythonw.exe'):
                 guard.install_guard_autostart()
             self.assertIn('D:/new/pythonw.exe', path.read_text(encoding='utf-16'))
-            self.assertIn(tmp, path.read_text(encoding='utf-16'))
+            self.assertIn(str(resolved_tmp), path.read_text(encoding='utf-16'))
             self.assertTrue(guard.uninstall_guard_autostart()['launcher_removed'])
             self.assertFalse(path.exists())
             path.write_text('external user script', encoding='utf-8')
