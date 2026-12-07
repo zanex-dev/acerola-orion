@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
@@ -89,6 +89,46 @@ _VAULT_DB_LOCK_GUARD = threading.Lock()
 _VAULT_DB_LOCKS: Dict[str, threading.RLock] = {}
 
 
+def _backup_sqlite(src: Path, dst: Path) -> None:
+    with closing(sqlite3.connect(f"{src.as_uri()}?mode=ro", uri=True, timeout=10.0)) as source:
+        with closing(sqlite3.connect(str(dst), timeout=10.0)) as target:
+            source.backup(target)
+            target.execute("PRAGMA journal_mode=DELETE")
+            if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise sqlite3.DatabaseError(f"SQLite backup integrity check failed: {src}")
+
+
+@contextmanager
+def _exclusive_sqlite_restore(path: Path):
+    """Deny replacement while a Windows client still holds the database or its sidecars."""
+    handles = []
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                      ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.ReplaceFileW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                       wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    try:
+        if os.name == "nt":
+            for candidate in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+                if not candidate.exists():
+                    continue
+                # Share deletion for our atomic switch, but deny any live read/write handles.
+                handle = kernel.CreateFileW(str(candidate), 0x80000000, 4, None, 3, 0x80, None)
+                if handle == ctypes.c_void_p(-1).value:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                handles.append(handle)
+        yield kernel if os.name == "nt" else None
+    finally:
+        if os.name == "nt":
+            for handle in reversed(handles):
+                kernel.CloseHandle(handle)
+
+
 def _get_vault_rlock(db_path: Path) -> threading.RLock:
     key = os.path.normcase(os.path.abspath(str(db_path)))
     with _VAULT_DB_LOCK_GUARD:
@@ -106,15 +146,13 @@ def _now_iso() -> str:
 def _fmt_cn_time(raw: Any) -> str:
     tz_cn = timezone(timedelta(hours=8))
     if isinstance(raw, (int, float)) and raw > 0:
-        return datetime.fromtimestamp(float(raw), tz=timezone.utc).astimezone(tz_cn).strftime("%Y-%m-%d %H:%M")
+        return datetime.fromtimestamp(float(raw), tz=UTC).astimezone(tz_cn).strftime("%Y-%m-%d %H:%M")
     if isinstance(raw, str) and raw.strip():
         s = raw.strip()
-        if s.endswith(("Z", "z")):
-            s = s[:-1] + "+00:00"
         try:
             dt = datetime.fromisoformat(s)
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
+                dt = dt.replace(tzinfo=UTC)
             return dt.astimezone(tz_cn).strftime("%Y-%m-%d %H:%M")
         except ValueError:
             return s[:16]
@@ -236,6 +274,102 @@ def _should_skip_brain_file(src_file: Path) -> bool:
         return True
     limit = MAX_TRANSCRIPT_FILE_BYTES if name_low in ("transcript.jsonl", "transcript_full.jsonl") else MAX_ARTIFACT_FILE_BYTES
     return sz > limit
+
+
+_EXPORT_CONFIG_NAMES = frozenset({
+    "config.json", "ui_prefs.json", "eoq_guard_config.json",
+    "hooks.json", "plugin.json",
+})
+_EXPORT_SENSITIVE = re.compile(r"token|secret|cookie|credential|auth|password|passwd|api.?key|private.?key|encrypt", re.I)
+
+
+def _sanitize_export_config(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _sanitize_export_config(item) for key, item in value.items()
+                if not _EXPORT_SENSITIVE.search(key) and key.lower() not in {"env", "headers", "command", "args"}}
+    if isinstance(value, list):
+        return [_sanitize_export_config(item) for item in value]
+    return value
+
+
+def export_config(output: Optional[Path] = None, *, home: Optional[Path] = None) -> Dict[str, Any]:
+    """Export allowlisted local configuration and online SQLite snapshots without initializing a vault."""
+    import zipfile
+
+    root = Path(home if home is not None else os.environ.get("ACEROLA_ORION_HOME") or
+                Path.home() / ".gemini" / "acerola_orion").expanduser().absolute()
+    if not root.is_dir():
+        raise ValueError("Configuration home must be an existing directory")
+    if any(_is_reparse_or_link(p) for p in (root, *root.parents)):
+        raise ValueError("Linked configuration homes are not allowed")
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    destination = Path(output).expanduser().absolute() if output is not None else root / "chat_vault" / "exports" / f"config-{timestamp}"
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError("Export destination already exists")
+    if any(_is_reparse_or_link(p) for p in destination.parents if p.exists() or p.is_symlink()):
+        raise ValueError("Linked export destinations are not allowed")
+    skipped = {"sensitive": 0, "media": 0, "links": 0, "other": 0}
+    paths: List[str] = []
+    db_paths = {Path("ledger.db"), Path("chat_vault/vault_index.db")}
+
+    def collect(source: Path, target: Path) -> None:
+        for item in sorted(source.iterdir()):
+            relative = item.relative_to(root)
+            if item == destination:
+                continue
+            if _is_reparse_or_link(item):
+                skipped["links"] += 1
+                continue
+            if _EXPORT_SENSITIVE.search(item.name):
+                skipped["sensitive"] += 1
+                continue
+            if item.suffix.lower() in VAULT_SKIP_MEDIA_EXTS:
+                skipped["media"] += 1
+                continue
+            if item.is_dir():
+                if (source == root and item.name in {"config", "plugins", "skills", "hooks", "chat_vault"}) or (
+                        source != root and relative.parts[0] in {"config", "plugins", "skills", "hooks"}
+                        and item.name.lower() not in VAULT_SKIP_DIRS_LOWER | {"_versions"}):
+                    collect(item, target)
+                continue
+            if _should_skip_brain_file(item):
+                skipped["other"] += 1
+                continue
+            if relative not in db_paths and item.name.lower() not in _EXPORT_CONFIG_NAMES:
+                skipped["other"] += 1
+                continue
+            exported = target / relative
+            exported.parent.mkdir(parents=True, exist_ok=True)
+            if relative in db_paths:
+                for suffix in ("-wal", "-shm", "-journal"):
+                    sidecar = item.with_name(item.name + suffix)
+                    if (sidecar.exists() or sidecar.is_symlink()) and _is_reparse_or_link(sidecar):
+                        raise ValueError("Linked SQLite sidecars are not allowed")
+                _backup_sqlite(item, exported)
+            else:
+                config = _sanitize_export_config(json.loads(item.read_text(encoding="utf-8-sig")))
+                exported.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            paths.append(relative.as_posix())
+
+    def write_export(target: Path) -> dict:
+        collect(root, target)
+        manifest = {"captured_at": timestamp, "paths": paths, "entry_count": len(paths), "skipped": skipped}
+        (target / "export_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return manifest
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.suffix.lower() == ".zip":
+        with tempfile.TemporaryDirectory(prefix="orion_config_export_") as tmp:
+            staging = Path(tmp)
+            manifest = write_export(staging)
+            with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name in [*paths, "export_manifest.json"]:
+                    archive.write(staging / name, name)
+    else:
+        destination.mkdir()
+        manifest = write_export(destination)
+    return {"ok": True, "output": str(destination), "manifest": manifest,
+            "message": f"已导出 {len(paths)} 个本地配置/统计文件：{destination}"}
 
 
 @dataclass
@@ -578,27 +712,9 @@ class OrionVault:
         tmp_sqlite = Path(tmp_sqlite_str)
         tmp_gz = dst_gz.with_name(f".{dst_gz.name}.tmp.{os.getpid()}.{threading.get_ident()}")
         try:
-            backed_up_ok = False
-            try:
-                src_uri = f"file:{src_db.as_posix()}?mode=ro"
-                with closing(sqlite3.connect(src_uri, uri=True, timeout=10.0)) as s_conn:
-                    with closing(sqlite3.connect(str(tmp_sqlite), timeout=10.0)) as d_conn:
-                        s_conn.backup(d_conn)
-                with closing(sqlite3.connect(str(tmp_sqlite), timeout=10.0)) as c_conn:
-                    c_conn.execute("PRAGMA journal_mode=DELETE;")
-                backed_up_ok = tmp_sqlite.is_file() and tmp_sqlite.stat().st_size > 0
-            except Exception:
-                backed_up_ok = False
-
-            if backed_up_ok:
-                with open(tmp_sqlite, "rb") as fin, gzip.open(tmp_gz, "wb", compresslevel=1) as fout:
-                    shutil.copyfileobj(fin, fout, length=256 * 1024)
-            else:
-                raw_bytes = read_file_bytes_shared(src_db)
-                if not raw_bytes or not raw_bytes.startswith(b"SQLite format 3\x00"):
-                    raise OSError(f"无法安全读取会话数据库: {src_db}")
-                with gzip.open(tmp_gz, "wb", compresslevel=1) as fout:
-                    fout.write(raw_bytes)
+            _backup_sqlite(src_db.resolve(), tmp_sqlite)
+            with open(tmp_sqlite, "rb") as fin, gzip.open(tmp_gz, "wb", compresslevel=1) as fout:
+                shutil.copyfileobj(fin, fout, length=256 * 1024)
 
             for attempt in range(25):
                 try:
@@ -756,10 +872,10 @@ class OrionVault:
         )
         if not last_mod:
             if anno_view_sec:
-                last_mod = datetime.fromtimestamp(anno_view_sec, tz=timezone.utc).astimezone().isoformat(timespec="seconds")
+                last_mod = datetime.fromtimestamp(anno_view_sec, tz=UTC).astimezone().isoformat(timespec="seconds")
             else:
                 try:
-                    last_mod = datetime.fromtimestamp(src_db.stat().st_mtime, tz=timezone.utc).astimezone().isoformat(timespec="seconds")
+                    last_mod = datetime.fromtimestamp(src_db.stat().st_mtime, tz=UTC).astimezone().isoformat(timespec="seconds")
                 except OSError:
                     last_mod = _now_iso()
 
@@ -1276,7 +1392,7 @@ class OrionVault:
                     while bak_db.exists():
                         ver += 1
                         bak_db = self.pre_restore_dir / f"{cid}_live_v{ver}.db"
-                    shutil.copy2(dst_db, bak_db)
+                    _backup_sqlite(dst_db.resolve(), bak_db)
                     archived_prev = str(bak_db)
 
                 # 1. Decompress conversation.db.gz -> conversations/<cid>.db atomically
@@ -1290,10 +1406,23 @@ class OrionVault:
                             os.fsync(fout.fileno())
                         except OSError:
                             pass
-                    if force:
+                    with closing(sqlite3.connect(f"{tmp_db.resolve().as_uri()}?immutable=1", uri=True)) as check:
+                        if check.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                            raise sqlite3.DatabaseError("Restore snapshot integrity check failed")
+                    with _exclusive_sqlite_restore(dst_db) as kernel:
+                        if os.name == "nt" and dst_db.exists():
+                            import ctypes
+                            for attempt in range(4):
+                                if kernel.ReplaceFileW(str(dst_db), str(tmp_db), None, 0, None, None):
+                                    break
+                                err = ctypes.get_last_error()
+                                if err not in (32, 1175) or attempt == 3:
+                                    raise ctypes.WinError(err)
+                                time.sleep(0.04)
+                        else:
+                            os.replace(tmp_db, dst_db)
                         for wal_ext in ("-wal", "-shm"):
                             Path(str(dst_db) + wal_ext).unlink(missing_ok=True)
-                    os.replace(tmp_db, dst_db)
                 finally:
                     tmp_db.unlink(missing_ok=True)
 

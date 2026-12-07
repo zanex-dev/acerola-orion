@@ -80,7 +80,7 @@ def _short_iso_time(iso_str: str) -> str:
     if not raw:
         return "-"
     try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(raw)
         return dt.astimezone().strftime("%m-%d %H:%M")
     except ValueError:
         return raw[:16].replace("T", " ")

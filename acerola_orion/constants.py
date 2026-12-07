@@ -25,6 +25,33 @@ APP_VERSION = "2.4.5"
 _ATOMIC_TMP_SEQ = itertools.count(1)
 
 
+def replace_with_retry(
+    src: Path | str,
+    dst: Path | str,
+    *,
+    attempts: int = 40,
+    replace_fn: Optional[Callable[[Path | str, Path | str], Any]] = None,
+) -> None:
+    """Atomically replace `dst` with `src`, retrying transient Win32 sharing/access locks."""
+    op = os.replace if replace_fn is None else replace_fn
+    last_err: Optional[OSError] = None
+    for attempt in range(max(1, int(attempts))):
+        try:
+            op(src, dst)
+            return
+        except PermissionError as e:
+            last_err = e
+            time.sleep(min(0.02, 0.0015 * (attempt + 1)))
+        except OSError as e:
+            if getattr(e, "winerror", 0) in (5, 32):
+                last_err = e
+                time.sleep(min(0.02, 0.0015 * (attempt + 1)))
+            else:
+                raise
+    if last_err is not None:
+        raise last_err
+
+
 def atomic_write_text(path: Path | str, content: str, encoding: str = "utf-8") -> None:
     """
     Atomically write text to `path` via a unique sibling temporary file + `os.replace`,
@@ -44,23 +71,7 @@ def atomic_write_text(path: Path | str, content: str, encoding: str = "utf-8") -
             except OSError:
                 pass
 
-        last_err: Optional[OSError] = None
-        for attempt in range(40):
-            try:
-                os.replace(tmp, target)
-                last_err = None
-                break
-            except PermissionError as e:
-                last_err = e
-                time.sleep(min(0.02, 0.0015 * (attempt + 1)))
-            except OSError as e:
-                if getattr(e, "winerror", 0) in (5, 32):
-                    last_err = e
-                    time.sleep(min(0.02, 0.0015 * (attempt + 1)))
-                else:
-                    raise
-        if last_err is not None:
-            raise last_err
+        replace_with_retry(tmp, target)
     finally:
         if tmp.exists():
             try:
@@ -226,10 +237,10 @@ class ModelRateSpec:
     input_per_m: float
     cache_per_m: float
     output_per_m: float
-    # Promised promotional multiplier vs Official 1.0x (e.g., 0.5x promotional rate on 4A/4C)
+    # Promised multiplier relative to the official list price.
     promised_multiplier: float = 1.0
     # User-visible preset estimate only; this is not a provider billing record.
-    suspected_agy_multiplier: float = 1.0
+    estimated_multiplier: float = 1.0
 
     def compute_usd(
         self,
@@ -254,8 +265,8 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         input_per_m=4.00,
         cache_per_m=0.20,
         output_per_m=20.00,
-        promised_multiplier=0.5,
-        suspected_agy_multiplier=1.5,
+        promised_multiplier=1.0,
+        estimated_multiplier=2.5,
     ),
     "4n": ModelRateSpec(
         family_id="4n",
@@ -265,17 +276,7 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         cache_per_m=0.15,
         output_per_m=15.00,
         promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
-    ),
-    "4a": ModelRateSpec(
-        family_id="4a",
-        family_label="Gemini 4 Argon (4A)",
-        quota_group="gemini",
-        input_per_m=4.00,
-        cache_per_m=0.20,
-        output_per_m=20.00,
-        promised_multiplier=0.5,
-        suspected_agy_multiplier=1.5,
+        estimated_multiplier=1.0,
     ),
     "4h": ModelRateSpec(
         family_id="4h",
@@ -285,17 +286,7 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         cache_per_m=0.025,
         output_per_m=3.00,
         promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
-    ),
-    "flash": ModelRateSpec(
-        family_id="flash",
-        family_label="Gemini 3.8 Flash",
-        quota_group="gemini",
-        input_per_m=0.30,
-        cache_per_m=0.015,
-        output_per_m=2.50,
-        promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
+        estimated_multiplier=1.0,
     ),
     "claude-opus": ModelRateSpec(
         family_id="claude-opus",
@@ -305,7 +296,7 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         cache_per_m=0.50,
         output_per_m=25.00,
         promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
+        estimated_multiplier=1.0,
     ),
     "claude-sonnet": ModelRateSpec(
         family_id="claude-sonnet",
@@ -315,7 +306,7 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         cache_per_m=0.30,
         output_per_m=15.00,
         promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
+        estimated_multiplier=1.0,
     ),
     "gpt-oss": ModelRateSpec(
         family_id="gpt-oss",
@@ -325,7 +316,7 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         cache_per_m=0.06,
         output_per_m=2.40,
         promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
+        estimated_multiplier=1.0,
     ),
     "gemini-other": ModelRateSpec(
         family_id="gemini-other",
@@ -335,7 +326,7 @@ MODEL_CATALOG: Dict[str, ModelRateSpec] = {
         cache_per_m=0.125,
         output_per_m=12.50,
         promised_multiplier=1.0,
-        suspected_agy_multiplier=1.0,
+        estimated_multiplier=1.0,
     ),
 }
 
@@ -348,12 +339,8 @@ def classify_model(raw_model: str | None) -> ModelRateSpec:
         return MODEL_CATALOG["4c"]
     if "neon" in s or s.startswith("4n"):
         return MODEL_CATALOG["4n"]
-    if "argon" in s or s.startswith("4a"):
-        return MODEL_CATALOG["4a"]
     if "hydrogen" in s or s.startswith("4h"):
         return MODEL_CATALOG["4h"]
-    if "flash" in s:
-        return MODEL_CATALOG["flash"]
     if "opus" in s:
         return MODEL_CATALOG["claude-opus"]
     if "sonnet" in s or "claude" in s:

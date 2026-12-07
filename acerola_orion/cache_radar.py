@@ -13,7 +13,7 @@ Orion-CacheRadar 本地活跃会话上下文与 Prompt KV 缓存倒计时观测�
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import math
 import os
@@ -51,6 +51,7 @@ ACTIVE_GRACE_SEC = 5.0  # < 5s since response -> ACTIVE
 WARN_IDLE_SEC = 190.0  # 190s ~ 250s -> last 60s warning window
 SMART_HUD_MIN_TOKENS = 100_000  # Smart HUD only pops when context >= 100K
 SMART_HUD_COLD_HIDE_SEC = 15.0  # Retract 15s after cooling (> 265s)
+SMART_GUARD_SWITCH_HYSTERESIS_SEC = 15.0  # 同风险档多 ≥100K 大窗并发时的最小切窗迟滞，防 3s 乒乓
 LARGE_CONTEXT_HINT_TOKENS = 100_000  # Suggest new window or /compact when cold >= 100K
 TIER_2X_WARN_TOKENS = 180_000  # Approaching 200K long-context 2x pricing cliff (within 20K)
 TIER_2X_THRESHOLD_TOKENS = 200_000  # >= 200K triggers 2x long-context pricing tier
@@ -100,11 +101,9 @@ def _try_parse_iso_epoch(iso_str: str) -> Optional[float]:
     if not s:
         return None
     try:
-        if s.endswith("Z") or s.endswith("z"):
-            s = s[:-1] + "+00:00"
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         ep = dt.timestamp()
         return ep if math.isfinite(ep) else None
     except Exception:
@@ -850,17 +849,25 @@ class CacheRadarSampler:
         if self._target_mode == TARGET_MODE_LATEST:
             return top_snap, top_snap, False
 
+        def _is_guardable(ev: CacheRadarState) -> bool:
+            return ev.context_tokens >= SMART_HUD_MIN_TOKENS and (
+                ev.phase in (PHASE_ACTIVE, PHASE_HOT, PHASE_WARNING) or ev.should_pop_smart_hud
+            )
+
+        def _guard_priority(ev: CacheRadarState) -> Tuple[int, int]:
+            # 临期预警 > 冷后余温提示窗 > 常规活跃/温热；同紧迫度下 2x > 近200K > 1x
+            urgency = 2 if ev.phase == PHASE_WARNING else (1 if ev.should_pop_smart_hud else 0)
+            tier_risk = 2 if ev.is_over_2x else (1 if ev.is_near_2x else 0)
+            return (urgency, tier_risk)
+
+        guardables: List[Tuple[Tuple[int, int], int, int, TranscriptTailSnapshot]] = []
+
         top_eval = evaluate_cache_radar_state(top_snap, now_epoch=now_ep)
-        if top_eval.context_tokens >= SMART_HUD_MIN_TOKENS and (
-            top_eval.phase in (PHASE_ACTIVE, PHASE_HOT, PHASE_WARNING) or top_eval.should_pop_smart_hud
-        ):
-            return top_snap, top_snap, False
+        if _is_guardable(top_eval):
+            guardables.append((_guard_priority(top_eval), top_mtime_ns, top_eval.context_tokens, top_snap))
 
         live_horizon_sec = CACHE_SAFE_TTL_SEC + SMART_HUD_COLD_HIDE_SEC + 5.0
         live_cutoff_ns = int(max(0.0, now_ep - live_horizon_sec) * 1_000_000_000)
-
-        best_guard_snap: Optional[TranscriptTailSnapshot] = None
-        best_guard_rank: Optional[Tuple[int, int, int]] = None
 
         inspected = 0
         for mtime_ns, fsize, cid, tpath in ranked[top_idx + 1 :]:
@@ -873,22 +880,29 @@ class CacheRadarSampler:
             inspected += 1
             cand_snap = self._read_or_reuse_snap_locked(cid, tpath, mtime_ns, fsize)
             cand_eval = evaluate_cache_radar_state(cand_snap, now_epoch=now_ep)
-            is_guardable = cand_eval.context_tokens >= SMART_HUD_MIN_TOKENS and (
-                cand_eval.phase in (PHASE_ACTIVE, PHASE_HOT, PHASE_WARNING) or cand_eval.should_pop_smart_hud
-            )
-            if is_guardable:
-                cand_rank = (
-                    1 if cand_eval.phase == PHASE_WARNING else 0,
-                    mtime_ns,
-                    cand_eval.context_tokens,
-                )
-                if best_guard_rank is None or cand_rank > best_guard_rank:
-                    best_guard_rank = cand_rank
-                    best_guard_snap = cand_snap
+            if _is_guardable(cand_eval):
+                guardables.append((_guard_priority(cand_eval), mtime_ns, cand_eval.context_tokens, cand_snap))
 
-        if best_guard_snap is not None:
-            return best_guard_snap, top_snap, True
-        return top_snap, top_snap, False
+        if not guardables:
+            return top_snap, top_snap, False
+
+        best_priority = max(item[0] for item in guardables)
+        top_tier = [item for item in guardables if item[0] == best_priority]
+        newest_item = max(top_tier, key=lambda item: (item[1], item[2]))
+        chosen_snap = newest_item[3]
+
+        # 同风险档多 ≥100K 窗口并行写盘时，保留当前锁定窗直至新窗领先 >=15s，避免 3s 轮询切窗乒乓
+        cur_cid = self._cached_snap.conv_id.lower() if self._cached_snap is not None else ""
+        if cur_cid:
+            hysteresis_ns = int(SMART_GUARD_SWITCH_HYSTERESIS_SEC * 1_000_000_000)
+            for _prio, cur_mtime_ns, _cur_tokens, cur_snap in top_tier:
+                if cur_snap.conv_id.lower() == cur_cid:
+                    if (newest_item[1] - cur_mtime_ns) < hysteresis_ns:
+                        chosen_snap = cur_snap
+                    break
+
+        guarded = chosen_snap.conv_id != top_snap.conv_id
+        return chosen_snap, top_snap, guarded
 
     def list_recent_sessions(
         self,

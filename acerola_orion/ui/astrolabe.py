@@ -385,15 +385,18 @@ class AstrolabeDialWidget(tk.Frame):
         c.delete("all")
         cw = int(c.winfo_width())
         ch = int(c.winfo_height())
+        unmapped = cw <= 10 or ch <= 10
         if cw <= 10:
             pw = int(self.winfo_width())
-            if pw > 90:
-                cw = max(80, pw - 28)
-            elif allow_defer and not getattr(self, "_deferred_redraw_pending", False):
-                self._deferred_redraw_pending = True
-                self._deferred_redraw_id = self.after_idle(self._redraw_later)
-        w = max(80, cw)
-        h = max(80, ch)
+            cw = max(90, pw - 28) if pw > 90 else max(90, int(c.winfo_reqwidth()))
+        if ch <= 10:
+            ph = int(self.winfo_height())
+            ch = max(90, ph - 64) if ph > 120 else max(90, int(c.winfo_reqheight()))
+        if unmapped and allow_defer and not getattr(self, "_deferred_redraw_pending", False):
+            self._deferred_redraw_pending = True
+            self._deferred_redraw_id = self.after_idle(self._redraw_later)
+        w = max(90, cw)
+        h = max(90, ch)
         cx, cy = w * 0.5, h * 0.5
         radius = min(w, h) * 0.43
         if radius < 36:

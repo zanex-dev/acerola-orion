@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Acerola-Orion 旁路风控示波器与诊断日志标签页模块 (acerola_orion/ui/tabs/diag_tab.py)
+Acerola-Orion 本地延迟示波器与诊断日志标签页模块 (acerola_orion/ui/tabs/diag_tab.py)
 """
 
 from __future__ import annotations
@@ -14,10 +14,10 @@ from ..theme import ACCENT_ROSE, BG_CARD_ALT, FG_TEXT
 
 
 def build_diag_tab(app: Any) -> None:
-    """Build Sidecar Risk Oscilloscope & Log Diagnostics Tab."""
+    """Build Local Latency Oscilloscope & Log Diagnostics Tab."""
     app.lbl_diag_summary = tk.Label(
         app.tab_diag,
-        text="旁路安全审查 (Sidecar Risk Monitor) 与限流拥堵统计加载中...",
+        text="本地日志监控 (Local Latency Monitor) 与限流拥堵统计加载中...",
         bg=BG_CARD_ALT,
         fg=FG_TEXT,
         font=("Consolas", 9),
@@ -34,7 +34,7 @@ def build_diag_tab(app: Any) -> None:
 
     app.diag_wave_chart = OrionChartWidget(
         app.tab_diag,
-        title="⚡ 旁路风控模型 (sir_flash_lite) 最近请求附加耗时示波器 (ms)",
+        title="⚡ 本地日志监控最近请求附加耗时示波器 (ms)",
         height_px=app._px(145),
         dpi_scale=app._dpi_scale,
     )
@@ -49,14 +49,14 @@ def refresh_diag_waveform(app: Any, r: OrionTelemetryReport, lat_pts: List[Tuple
     """Refresh Diagnostics tab sidecar latency waveform chart."""
     sc = r.log_stats.sidecar
     app.diag_wave_chart.set_series(
-        "⚡ 旁路安全审查 (sir_flash_lite) 最近请求附加耗时示波器 (ms)",
+        "⚡ 本地日志监控 最近请求附加耗时示波器 (ms)",
         lat_pts,
         mode="area",
         line_color=ACCENT_ROSE,
         fill_color="#2d0f1e",
         unit_suffix=" ms",
         fixed_y_range=None,
-        empty_hint="本次会话日志中暂未捕获 sir_flash_lite 旁路审查耗时样本",
+        empty_hint="本次会话日志中暂未捕获本地监控耗时样本",
         summary_badge=f"均值 {sc.avg_ms:.0f} ms · 峰值 {sc.max_ms:.0f} ms" if sc.eval_count else "0 次触发",
     )
 
@@ -72,8 +72,8 @@ def refresh_diag_tab_data(
     sc = ls.sidecar
     app.lbl_diag_summary.configure(
         text=(
-            f"旁路安全审查 (sir_flash_lite / severe_internal_risks_agy): 今日 {sc.eval_count} 次 "
-            f"(一审失败={getattr(sc, 'stage1_fail_count', 0)} / 二审失败={getattr(sc, 'stage2_fail_count', 0)}) | "
+            f"本地日志监控: 今日 {sc.eval_count} 次 "
+            f"(阶段一失败={getattr(sc, 'stage1_fail_count', 0)} / 阶段二失败={getattr(sc, 'stage2_fail_count', 0)}) | "
             f"均值 {sc.avg_ms:.0f} ms | 峰值 {sc.max_ms:.0f} ms | 10s超时 {sc.timeout_count} 次\n"
             f"今日容量耗尽排队: {ls.capacity_exhausted_count} 次 | 主对话 429/503: {ls.http_429_503_count} 次 | "
             f"旁路杂项 429: {getattr(ls, 'aux_429_count', 0)} 次 | 埋点超时: {getattr(ls, 'telemetry_timeout_count', 0)} 次 | "

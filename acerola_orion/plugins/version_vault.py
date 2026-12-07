@@ -30,7 +30,7 @@ import subprocess
 import sys
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
@@ -39,6 +39,7 @@ from acerola_orion.constants import (
     get_data_dir,
     interprocess_file_lock,
     load_app_config,
+    replace_with_retry,
     update_app_config,
 )
 
@@ -232,7 +233,7 @@ def get_version_vault_dir() -> Path:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _slugify(value: str, default: str = "default", max_len: int = 64) -> str:
@@ -339,10 +340,7 @@ def _remove_source_path(source_path: Path) -> None:
     if _is_reparse_or_link(source_path):
         raise VaultSecurityError(f"拒绝移除符号链接或联接点源路径：{source_path}")
     if source_path.is_dir():
-        if sys.version_info >= (3, 12):
-            shutil.rmtree(source_path, onexc=_clear_readonly_and_remove)
-        else:
-            shutil.rmtree(source_path, onerror=_clear_readonly_and_remove)
+        shutil.rmtree(source_path, onexc=_clear_readonly_and_remove)
     elif source_path.exists():
         try:
             os.chmod(source_path, stat.S_IWRITE | stat.S_IREAD)
@@ -910,9 +908,11 @@ class WorkspaceVersionVault:
 
         # Step 1: Security & boundary inspection (before touching anything)
         source_kind, src_files, empty_dirs = self._inspect_source_safety(source_path)
+        source_identity = source_path.stat().st_ino
+        file_identities = {rel: path.stat().st_ino for path, rel in src_files}
 
         created_at = _utc_now_iso()
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         snapshot_id = f"snap_{stamp}_{uuid.uuid4().hex[:8]}"
         vault_relpath = f"snapshots/{project}/{category}/{snapshot_id}"
         final_snapshot_dir = self.repo_dir / "snapshots" / project / category / snapshot_id
@@ -1039,8 +1039,71 @@ class WorkspaceVersionVault:
         # Step 5: Only AFTER commit & index persistence, evict source if requested
         actually_evicted = False
         if evict_source:
-            _remove_source_path(source_path)
-            actually_evicted = True
+            # Claim the exact object by atomic rename; later writers at the original path survive.
+            claim_dir = source_path.with_name(f".{source_path.name}.evict.{uuid.uuid4().hex}")
+            claimed = claim_dir / source_path.name
+            claim_dir.mkdir()
+            try:
+                source_path.rename(claimed)
+                kind, claimed_files, claimed_empty = self._inspect_source_safety(claimed)
+                expected = {entry["relpath"]: entry for entry in manifest_files}
+                if kind != source_kind or {rel for _, rel in claimed_files} != set(expected) or claimed_empty != empty_dirs:
+                    raise VaultVerificationError("Source file set changed after verification")
+                if claimed.stat().st_ino != source_identity:
+                    raise VaultVerificationError("Source object was replaced after verification")
+                with contextlib.ExitStack() as locks:
+                    streams = []
+                    if os.name == "nt":
+                        import ctypes
+                        from ctypes import wintypes
+                        import msvcrt
+                        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                                      ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+                        kernel.CreateFileW.restype = wintypes.HANDLE
+                        kernel.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+                    for file, rel in claimed_files:
+                        if os.name == "nt":
+                            # Read + delete access, sharing only reads: no writer or pathname replacement.
+                            handle = kernel.CreateFileW(str(file), 0x80010000, 1, None, 3, 0x80, None)
+                            if handle == ctypes.c_void_p(-1).value:
+                                raise ctypes.WinError(ctypes.get_last_error())
+                            stream = locks.enter_context(os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb"))
+                        else:
+                            stream = locks.enter_context(file.open("rb"))
+                        if os.fstat(stream.fileno()).st_ino != file_identities[rel]:
+                            raise VaultVerificationError("Source file identity changed after verification")
+                        sha = hashlib.sha256()
+                        size = 0
+                        for chunk in iter(lambda: stream.read(_HASH_CHUNK_BYTES), b""):
+                            sha.update(chunk)
+                            size += len(chunk)
+                        if sha.hexdigest() != expected[rel]["sha256"] or size != expected[rel]["size"]:
+                            raise VaultVerificationError("Source content changed after verification")
+                        streams.append((file, stream))
+                    for file, stream in streams:
+                        if os.name == "nt":
+                            delete = wintypes.BOOL(True)
+                            if not kernel.SetFileInformationByHandle(msvcrt.get_osfhandle(stream.fileno()), 4, ctypes.byref(delete), ctypes.sizeof(delete)):
+                                raise ctypes.WinError(ctypes.get_last_error())
+                        else:
+                            file.unlink()
+                if source_kind == "dir":
+                    # Only remove empty directories; never recursively delete an unlisted addition.
+                    for directory, _, _ in os.walk(claimed, topdown=False):
+                        Path(directory).rmdir()
+                actually_evicted = not source_path.exists()
+            except (OSError, VaultError) as exc:
+                self._append_log("WARNING", f"Source retained after eviction conflict: {source_path}: {exc}")
+            finally:
+                if claimed.exists():
+                    if not source_path.exists():
+                        claimed.rename(source_path)
+                    else:
+                        self._append_log("WARNING", f"Retained claimed source alongside replacement: {claimed}")
+                if not any(claim_dir.iterdir()):
+                    claim_dir.rmdir()
+        if actually_evicted:
             with interprocess_file_lock(self.db_path):
                 with self._connect() as conn:
                     conn.execute(
@@ -1208,7 +1271,7 @@ class WorkspaceVersionVault:
     ) -> ArchiveJobRecord:
         normalized = self._normalize_items(items, default_reason=trigger_reason)
         now = _utc_now_iso()
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         job_id = f"job_{stamp}_{uuid.uuid4().hex[:8]}"
         job = ArchiveJobRecord(
             job_id=job_id,
@@ -1346,8 +1409,13 @@ class WorkspaceVersionVault:
 
     def spawn_async_worker(self, *, max_jobs: int = 20) -> Dict[str, Any]:
         log_path = self.logs_dir / "worker.log"
+        executable = sys.executable
+        if os.name == "nt":
+            pythonw = Path(executable).with_name("pythonw.exe")
+            if pythonw.is_file():
+                executable = str(pythonw)
         cmd = [
-            sys.executable,
+            executable,
             "-m",
             "acerola_orion.plugins.version_vault",
             "--run-worker",
@@ -1379,7 +1447,6 @@ class WorkspaceVersionVault:
         if os.name == "nt":
             flags = (
                 int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
-                | int(getattr(subprocess, "DETACHED_PROCESS", 0x00000008))
                 | _subprocess_creationflags()
             )
             popen_kwargs["creationflags"] = flags
@@ -1560,34 +1627,39 @@ class WorkspaceVersionVault:
         if _is_subpath(dest, self.vault_dir):
             raise VaultSecurityError(f"禁止将快照还原到冷库目录内部：{dest}")
 
-        if dest.exists():
-            if not force:
-                raise FileExistsError(f"还原目标已存在（如需覆盖请显式传入 force=True）：{dest}")
-            _remove_source_path(dest)
-
-        if record.source_kind == "file":
-            if len(manifest_files) != 1:
-                raise VaultVerificationError(f"单文件快照清单条目异常：{snapshot_id}")
-            entry = manifest_files[0]
-            src_payload = payload_dir / Path(str(entry["relpath"]))
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_payload, dest)
-            r_sha, r_size = _sha256_file(dest)
-            if r_sha != str(entry["sha256"]) or r_size != int(entry["size"]):
-                raise VaultVerificationError(f"还原后目标文件校验失败：{dest}")
-        else:
-            dest.mkdir(parents=True, exist_ok=True)
-            for rel_dir in empty_dirs:
-                (dest / Path(rel_dir)).mkdir(parents=True, exist_ok=True)
+        if dest.exists() and not force:
+            raise FileExistsError(f"Restore target already exists: {dest}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        stage = dest.with_name(f".{dest.name}.restore.{uuid.uuid4().hex}")
+        backup = dest.with_name(f".{dest.name}.previous.{uuid.uuid4().hex}")
+        try:
+            if record.source_kind == "file":
+                if len(manifest_files) != 1:
+                    raise VaultVerificationError(f"Invalid single-file snapshot: {snapshot_id}")
+            else:
+                stage.mkdir()
+                for rel_dir in empty_dirs:
+                    (stage / Path(rel_dir)).mkdir(parents=True, exist_ok=True)
             for entry in manifest_files:
                 rel = str(entry["relpath"])
-                src_payload = payload_dir / Path(rel)
-                dst_file = dest / Path(rel)
+                dst_file = stage if record.source_kind == "file" else stage / Path(rel)
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_payload, dst_file)
+                shutil.copy2(payload_dir / Path(rel), dst_file)
                 r_sha, r_size = _sha256_file(dst_file)
                 if r_sha != str(entry["sha256"]) or r_size != int(entry["size"]):
-                    raise VaultVerificationError(f"还原后目标文件校验失败：{dst_file}")
+                    raise VaultVerificationError(f"Staged restore integrity check failed: {dst_file}")
+            if dest.exists():
+                replace_with_retry(dest, backup)
+            try:
+                replace_with_retry(stage, dest)
+            except OSError:
+                if backup.exists():
+                    replace_with_retry(backup, dest, replace_fn=lambda s, d: Path(s).rename(d))
+                raise
+        finally:
+            if stage.exists():
+                _remove_source_path(stage)
+        # Keep the previous target as an explicit recovery copy after a successful force restore.
 
         self._append_log("INFO", f"restored snapshot={snapshot_id} -> {dest} force={force}")
         return {
@@ -1595,6 +1667,7 @@ class WorkspaceVersionVault:
             "snapshot_id": snapshot_id,
             "source_kind": record.source_kind,
             "restored_path": str(dest),
+            "previous_target": str(backup) if backup.exists() else "",
             "file_count": len(manifest_files),
             "total_bytes": int(manifest.get("total_bytes") or 0),
             "root_sha256": str(manifest.get("root_sha256") or ""),

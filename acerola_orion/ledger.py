@@ -12,7 +12,7 @@ from __future__ import annotations
 import bisect
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import math
@@ -81,6 +81,10 @@ class ModelUsageRow:
     usd_intro: float
     usd_agy_est: float
     multiplier_note: str
+    observed_multiplier: Optional[float] = None
+    observed_5h_pool_usd: Optional[float] = None
+    drift_alert: str = ""
+    live_rate_note: str = ""
 
 
 @dataclass
@@ -126,6 +130,24 @@ class RateSlopeSample:
 
 
 @dataclass
+class ModelRateAudit:
+    family_id: str
+    family_label: str
+    quota_group: str
+    pure_sample_count: int = 0
+    recent_sample_count: int = 0
+    recent_pct_per_usd_5h: Optional[float] = None
+    baseline_pct_per_usd_5h: Optional[float] = None
+    implied_5h_pool_usd: Optional[float] = None
+    implied_weekly_pool_usd: Optional[float] = None
+    observed_multiplier: Optional[float] = None
+    anchor_family_id: str = ""
+    drift_ratio: Optional[float] = None
+    drift_alert: str = ""
+    status_note: str = ""
+
+
+@dataclass
 class RateAuditReport:
     total_snapshots: int = 0
     latest_snapshot_ts: str = ""
@@ -134,6 +156,8 @@ class RateAuditReport:
     median_5h_pool_usd_at_1x: Optional[float] = None
     median_weekly_pool_usd_at_1x: Optional[float] = None
     verdict: str = ""
+    model_rates: Dict[str, ModelRateAudit] = field(default_factory=dict)
+    rate_drift_alerts: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -146,11 +170,9 @@ def _try_parse_iso_epoch(iso_str: str) -> Optional[Tuple[float, str]]:
         s = iso_str.strip()
         if not s:
             return None
-        if s.endswith("Z") or s.endswith("z"):
-            s = s[:-1] + "+00:00"
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         dt_local = dt.astimezone()
         ep = dt_local.timestamp()
         if not math.isfinite(ep):
@@ -168,7 +190,7 @@ def _iso_to_epoch_and_local_date(
     if parsed is not None:
         return parsed
     if fallback_epoch is not None and math.isfinite(fallback_epoch) and fallback_epoch > 0:
-        dt_fb = datetime.fromtimestamp(fallback_epoch, tz=timezone.utc).astimezone()
+        dt_fb = datetime.fromtimestamp(fallback_epoch, tz=UTC).astimezone()
         return dt_fb.timestamp(), dt_fb.strftime("%Y-%m-%d")
     now = datetime.now().astimezone()
     return now.timestamp(), now.strftime("%Y-%m-%d")
@@ -817,7 +839,7 @@ class OrionLedger:
                                 stored_created_at = created_at
                             else:
                                 ts_epoch, local_date = _iso_to_epoch_and_local_date("", fallback_epoch=fb_epoch)
-                                stored_created_at = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).strftime(
+                                stored_created_at = datetime.fromtimestamp(ts_epoch, tz=UTC).strftime(
                                     "%Y-%m-%dT%H:%M:%SZ"
                                 )
                             last_local_date = local_date
@@ -832,7 +854,7 @@ class OrionLedger:
                                 in_tok, cache_tok, out_tok, multiplier=spec.promised_multiplier
                             )
                             usd_agy = spec.compute_usd(
-                                in_tok, cache_tok, out_tok, multiplier=spec.suspected_agy_multiplier
+                                in_tok, cache_tok, out_tok, multiplier=spec.estimated_multiplier
                             )
 
                             steps_by_idx[step_idx] = (
@@ -1025,7 +1047,7 @@ class OrionLedger:
             for r in rows
         ]
 
-    def get_model_breakdown(self, days: int = 7) -> List[ModelUsageRow]:
+    def get_model_breakdown(self, days: int = 7, audit: Optional[RateAuditReport] = None) -> List[ModelUsageRow]:
         self._ensure_synced()
         cutoff = (datetime.now().astimezone() - timedelta(days=_clamp_int(days, 1, MAX_LEDGER_DAYS, 14) - 1)).strftime("%Y-%m-%d")
         with self._connect() as conn:
@@ -1049,15 +1071,31 @@ class OrionLedger:
                 (cutoff,),
             ).fetchall()
 
+        if audit is None:
+            audit = self.compute_rate_audit()
         out: List[ModelUsageRow] = []
         for r in rows:
             fid = str(r["family_id"])
             spec = MODEL_CATALOG.get(fid, MODEL_CATALOG["gemini-other"])
-            if spec.suspected_agy_multiplier > 1.0 and spec.promised_multiplier < 1.0:
-                ratio = spec.suspected_agy_multiplier / spec.promised_multiplier
-                note = f"{spec.suspected_agy_multiplier:.1f}x (优惠价的 {ratio:.0f} 倍!)"
+            if spec.estimated_multiplier == 1.0:
+                note = "1.0x 正常"
             else:
-                note = f"{spec.suspected_agy_multiplier:.1f}x 正常"
+                note = f"{spec.estimated_multiplier:.1f}x 预设倍率"
+            rate = audit.model_rates.get(fid)
+            live_note = f"样本少 (预设 {spec.estimated_multiplier:.1f}x)"
+            has_rate = rate is not None and rate.pure_sample_count >= 2
+            if has_rate:
+                live_note = (
+                    f"实测 {rate.observed_multiplier:.2f}x"
+                    if rate.observed_multiplier is not None
+                    else "实测倍率待锚定"
+                )
+                if rate.implied_5h_pool_usd is not None:
+                    live_note += f" (5h≈${rate.implied_5h_pool_usd:g})"
+                elif rate.implied_weekly_pool_usd is not None:
+                    live_note += f" (周池≈${rate.implied_weekly_pool_usd:g})"
+                if rate.drift_alert:
+                    live_note += f" {rate.drift_alert}"
             out.append(
                 ModelUsageRow(
                     family_id=fid,
@@ -1071,6 +1109,10 @@ class OrionLedger:
                     usd_intro=round(float(r["uintro"] or 0.0), 4),
                     usd_agy_est=round(float(r["uagy"] or 0.0), 4),
                     multiplier_note=note,
+                    observed_multiplier=rate.observed_multiplier if has_rate else None,
+                    observed_5h_pool_usd=rate.implied_5h_pool_usd if has_rate else None,
+                    drift_alert=rate.drift_alert if rate is not None else "",
+                    live_rate_note=live_note,
                 )
             )
         return out
@@ -1156,7 +1198,7 @@ class OrionLedger:
             return False
 
         now_epoch = time.time()
-        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         def _same_frac(new_val: Optional[float], db_val: Any) -> bool:
             if new_val is None and db_val is None:
@@ -1390,6 +1432,10 @@ class OrionLedger:
         grp_u1: Dict[str, List[float]] = {"gemini": [0.0], "3p": [0.0]}
         grp_uagy: Dict[str, List[float]] = {"gemini": [0.0], "3p": [0.0]}
         grp_fam: Dict[str, List[str]] = {"gemini": [], "3p": []}
+        grp_cost: Dict[str, List[float]] = {"gemini": [], "3p": []}
+        # 每个纯区间保留 5h / 周池百分点斜率，不保存对话正文。
+        model_samples: Dict[str, List[Tuple[Optional[float], Optional[float]]]] = {}
+        model_groups: Dict[str, str] = {}
         for sr in step_rows:
             g = str(sr["quota_group"] or "")
             if g not in grp_ep:
@@ -1406,6 +1452,7 @@ class OrionLedger:
             grp_u1[g].append(grp_u1[g][-1] + su1)
             grp_uagy[g].append(grp_uagy[g][-1] + suagy)
             grp_fam[g].append(str(sr["family_id"] or "gemini-other"))
+            grp_cost[g].append(su1)
 
         def _span(group: str, lo: float, hi: float) -> Tuple[int, int]:
             eps = grp_ep[group]
@@ -1471,6 +1518,49 @@ class OrionLedger:
                 return 0.0
             return round(diff, 4) if diff > 0.0005 else 0.0
 
+        def _collect_model_samples(
+            prev_row: Dict[str, Any], end: float, group: str, drop_5h: float, drop_wk: float,
+        ) -> None:
+            prefix = "gemini" if group == "gemini" else "p3"
+            candidates: Dict[Tuple[str, float], List[Optional[float]]] = {}
+            eligible: Set[Tuple[str, float]] = set()
+            for slot, suffix, drop, minimum in (
+                (0, "5h", drop_5h, 0.15), (1, "weekly", drop_wk, 0.04),
+            ):
+                if drop <= 0.0:
+                    continue
+                col = f"{prefix}_{suffix}"
+                start = float(prev_row["src"].get(col, prev_row["ts_epoch"]))
+                lo, hi = _span(group, start - 5.0, end + 5.0)
+                if hi == lo:
+                    continue
+                costs = grp_cost[group][lo:hi]
+                if any(cost < 0.0 for cost in costs):
+                    continue
+                u1 = sum(costs)
+                if u1 < 0.15 or (hi - lo < 2 and u1 < 0.30):
+                    continue
+                by_family: Dict[str, float] = {}
+                for fid, cost in zip(grp_fam[group][lo:hi], costs):
+                    by_family[fid] = by_family.get(fid, 0.0) + cost
+                fid, dominant_cost = max(by_family.items(), key=lambda item: item[1])
+                if dominant_cost / u1 < 0.95 - 1e-12:
+                    continue
+                rate = drop / u1
+                if not math.isfinite(rate) or not 0.05 - 1e-12 <= rate <= 20.0 + 1e-12:
+                    continue
+                # 各桶只归因到自身最后一次真实观测，避免另一组缺测扩大区间。
+                key = (fid, start)
+                candidates.setdefault(key, [None, None])[slot] = rate
+                if drop >= minimum:
+                    eligible.add(key)
+            for key, rates in candidates.items():
+                if key not in eligible:
+                    continue
+                fid = key[0]
+                model_samples.setdefault(fid, []).append((rates[0], rates[1]))
+                model_groups[fid] = group
+
         for i in range(1, len(filled)):
             prev = filled[i - 1]
             curr = filled[i]
@@ -1484,6 +1574,9 @@ class OrionLedger:
             gw_drop = _calc_drop_pct(prev, curr, "gemini_weekly", "gemini_weekly_reset")
             p5_drop = _calc_drop_pct(prev, curr, "p3_5h", "p3_5h_reset")
             pw_drop = _calc_drop_pct(prev, curr, "p3_weekly", "p3_weekly_reset")
+
+            _collect_model_samples(prev, t2, "gemini", g5_drop, gw_drop)
+            _collect_model_samples(prev, t2, "3p", p5_drop, pw_drop)
 
             if g5_drop <= 0 and gw_drop <= 0 and p5_drop <= 0 and pw_drop <= 0:
                 continue
@@ -1561,6 +1654,62 @@ class OrionLedger:
                     )
                 )
 
+        def _robust_rate(values: List[float]) -> Optional[float]:
+            if not values:
+                return None
+            ordered = sorted(values)
+            if len(ordered) < 4:
+                return median(ordered)
+            return ordered[int((len(ordered) - 1) * 0.30)]
+
+        for fid, samples in model_samples.items():
+            count = len(samples)
+            recent_count = min(8, count - 3) if count >= 6 else count
+            recent = samples[-recent_count:]
+            baseline = samples[:-recent_count]
+            rate_5h = _robust_rate([s[0] for s in recent if s[0] is not None])
+            rate_wk = _robust_rate([s[1] for s in recent if s[1] is not None])
+            baseline_5h = _robust_rate([s[0] for s in baseline if s[0] is not None])
+            spec = MODEL_CATALOG.get(fid, MODEL_CATALOG["gemini-other"])
+            rate = ModelRateAudit(
+                family_id=fid,
+                family_label=spec.family_label,
+                quota_group=model_groups[fid],
+                pure_sample_count=count,
+                recent_sample_count=recent_count,
+                recent_pct_per_usd_5h=rate_5h,
+                baseline_pct_per_usd_5h=baseline_5h,
+                implied_5h_pool_usd=100.0 / rate_5h if rate_5h is not None else None,
+                implied_weekly_pool_usd=100.0 / rate_wk if rate_wk is not None else None,
+                status_note="样本少" if count < 2 else "相对倍率待锚定",
+            )
+            if rate_5h is not None and baseline_5h is not None:
+                rate.drift_ratio = rate_5h / baseline_5h
+                if rate.drift_ratio >= 1.25 - 1e-12:
+                    rate.drift_alert = f"⚠️突升{rate.drift_ratio:.1f}x"
+                elif rate.drift_ratio <= 0.78 + 1e-12:
+                    rate.drift_alert = f"⚠️下调{rate.drift_ratio:.2f}x"
+                if rate.drift_alert:
+                    audit.rate_drift_alerts.append(f"{rate.family_label} {rate.drift_alert}")
+            audit.model_rates[fid] = rate
+
+        for group, anchor_ids in (("gemini", ("4n",)), ("3p", ("claude-sonnet", "claude-opus"))):
+            anchor_rate = next(
+                (audit.model_rates[fid] for fid in anchor_ids
+                 if fid in audit.model_rates
+                 and audit.model_rates[fid].quota_group == group
+                 and audit.model_rates[fid].pure_sample_count >= 2
+                 and audit.model_rates[fid].recent_pct_per_usd_5h is not None),
+                None,
+            )
+            if anchor_rate is None:
+                continue
+            for rate in audit.model_rates.values():
+                if rate.quota_group == group and rate.pure_sample_count >= 2 and rate.recent_pct_per_usd_5h is not None:
+                    rate.anchor_family_id = anchor_rate.family_id
+                    rate.observed_multiplier = rate.recent_pct_per_usd_5h / anchor_rate.recent_pct_per_usd_5h
+                    rate.status_note = f"相对 {anchor_rate.family_label} 实测"
+
         audit.slope_samples = audit.slope_samples[-10:]
         audit.phantom_drains = audit.phantom_drains[-10:]
 
@@ -1577,7 +1726,7 @@ class OrionLedger:
             )
             audit.verdict = (
                 f"按 1.0x 官方标准价折算，当前 5h 池实测等效总容量约为 ${audit.median_5h_pool_usd_at_1x:.2f}{wk_extra} "
-                f"（4A/4C 的 1.5x 为预设估算倍率；配额变化可能包含其他设备的用量）。"
+                "（配额变化可能包含其他终端或设备的并发用量）。"
             )
         elif audit.median_weekly_pool_usd_at_1x is not None:
             audit.verdict = (

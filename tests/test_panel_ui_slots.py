@@ -12,8 +12,9 @@ import os
 from pathlib import Path
 import tempfile
 import tkinter as tk
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import acerola_orion.cache_radar as cache_radar
 from acerola_orion.core import (
@@ -83,6 +84,7 @@ class PanelUiSlotsTestSuite(unittest.TestCase):
                     enable_tray=False,
                     enable_hud=False,
                     initial_mode="full",
+                    start_hidden=True,
                 )
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable in headless environment: {exc}")
@@ -251,6 +253,35 @@ class PanelUiSlotsTestSuite(unittest.TestCase):
             app.plugin_host.add_tab("ext_c", "坏选择", lambda p: None, on_select="bad")  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             app.plugin_host.add_tab("ext_c", "坏刷新", lambda p: None, on_refresh="bad")  # type: ignore[arg-type]
+
+    def test_03b_plugin_tab_auto_packs_unmanaged_returned_widget(self) -> None:
+        captured: dict[str, tk.Frame] = {}
+
+        class _AutoPackTabsPlugin:
+            name = "autopack_tabs_plugin"
+
+            def register_ui(self, host: panel_mod.PanelPluginHost) -> None:
+                def build_unpacked(parent: tk.Frame) -> tk.Frame:
+                    inner = tk.Frame(parent)
+                    tk.Label(inner, text="Forgotten pack").pack()
+                    captured["unpacked"] = inner
+                    return inner
+
+                def build_gridded(parent: tk.Frame) -> tk.Frame:
+                    inner = tk.Frame(parent)
+                    inner.grid(row=0, column=0, sticky="nsew")
+                    captured["gridded"] = inner
+                    return inner
+
+                host.add_tab("ext_unpacked", "📦 兜底", build_unpacked)
+                host.add_tab("ext_gridded", "📐 网格", build_gridded)
+
+        get_kernel().register(_AutoPackTabsPlugin())
+        app = self._create_app()
+        app.update_idletasks()
+
+        self.assertEqual(captured["unpacked"].winfo_manager(), "pack")
+        self.assertEqual(captured["gridded"].winfo_manager(), "grid")
 
     def test_04_hub_action_panel_slot_order_and_failure_rollback(self) -> None:
         # Case 1: Only failing hub action panel -> slot must roll back to unpacked (0px)
@@ -659,6 +690,82 @@ class PanelUiSlotsTestSuite(unittest.TestCase):
         self.assertEqual(panel_mod._compact_tab_title("版本冷库 (中文括号)"), "版本冷库 (中文括号)")
         self.assertEqual(panel_mod._compact_tab_title("纯中文标题"), "纯中文标题")
 
+    def test_ledger_live_rate_notes_and_alert_recovery(self) -> None:
+        from acerola_orion.ui.tabs.ledger_tab import refresh_ledger_tab_data
+        from acerola_orion.ui.theme import ACCENT_CYAN, ACCENT_ROSE
+
+        app = Mock()
+        for tree in (app.tree_daily, app.tree_models, app.tree_sessions):
+            tree.get_children.return_value = ()
+        row = SimpleNamespace(
+            family_label="model", quota_group="pool", steps=4, sessions=2,
+            input_tokens=100, cache_read_tokens=20, output_tokens=30,
+            usd_1x=0.1, usd_agy_est=0.2, multiplier_note="旧倍率说明",
+        )
+        live_model = SimpleNamespace(**vars(row), live_rate_note="实时费率 2.0x")
+        empty_model = SimpleNamespace(**vars(row), live_rate_note="")
+        alerts = ["模型 A 费率上浮", "模型 B 费率下调"]
+        for today_row in (row, None):
+            with self.subTest(has_today=today_row is not None):
+                audit = SimpleNamespace(verdict="审计完成", rate_drift_alerts=alerts)
+                refresh_ledger_tab_data(
+                    app, "2030-01-01", today_row, [], [live_model, empty_model, row], [], audit,
+                )
+                banner = app.lbl_auditor_banner.configure.call_args.kwargs
+                self.assertEqual(banner["fg"], ACCENT_ROSE)
+                self.assertIn(audit.verdict, banner["text"])
+                for alert in alerts:
+                    self.assertIn(alert, banner["text"])
+                notes = [call.kwargs["values"][-1] for call in app.tree_models.insert.call_args_list[-3:]]
+                self.assertEqual(notes, [live_model.live_rate_note, row.multiplier_note, row.multiplier_note])
+
+                for quiet_audit in (
+                    SimpleNamespace(verdict="正常", rate_drift_alerts=[]),
+                    SimpleNamespace(verdict="正常", rate_drift_alerts=None),
+                    SimpleNamespace(verdict="正常"),
+                ):
+                    refresh_ledger_tab_data(app, "2030-01-01", today_row, [], [], [], quiet_audit)
+                    banner = app.lbl_auditor_banner.configure.call_args.kwargs
+                    self.assertEqual(banner["fg"], ACCENT_CYAN)
+                    self.assertIn(quiet_audit.verdict, banner["text"])
+                    self.assertNotIn("费率异动", banner["text"])
+                    for alert in alerts:
+                        self.assertNotIn(alert, banner["text"])
+
+    def test_ledger_live_rate_column_header(self) -> None:
+        from acerola_orion.ui.tabs import ledger_tab
+
+        app = Mock()
+        with patch.object(ledger_tab.tk, "Label"):
+            ledger_tab.build_ledger_tab(app)
+        model_headers = app._create_scrolled_treeview.call_args_list[1].args[2]
+        self.assertIn(("note", "实时费率审计", 230, "w"), model_headers)
+
+    def test_hub_live_rate_alert_count_and_recovery(self) -> None:
+        from acerola_orion.ui.tabs.hub_tab import refresh_hub_tab_data
+
+        app = Mock()
+        for online in (True, False):
+            with self.subTest(online=online):
+                report = _make_dummy_report(ls_running=online)
+                audit = SimpleNamespace(
+                    phantom_drains=["空耗"], total_snapshots=3,
+                    rate_drift_alerts=["模型 A 费率上浮", "模型 B 费率下调"],
+                )
+                refresh_hub_tab_data(app, report, SimpleNamespace(usd_agy_est=0.2), audit, {})
+                text = app.lbl_tier_sub.configure.call_args.kwargs["text"]
+                self.assertIn("| ⚠️费率异动x2", text)
+                self.assertIn("⚠️异常掉点x1", text)
+                for quiet_audit in (
+                    SimpleNamespace(rate_drift_alerts=[]),
+                    SimpleNamespace(rate_drift_alerts=None),
+                    SimpleNamespace(),
+                ):
+                    refresh_hub_tab_data(app, report, None, quiet_audit, {})
+                    text = app.lbl_tier_sub.configure.call_args.kwargs["text"]
+                    self.assertNotIn("费率异动", text)
+                    self.assertIn("0疑似空耗", text)
+
     def test_11_full_nav_bar_responsive_tiers_and_no_clipping(self) -> None:
         app = self._create_app()
         host = app.plugin_host
@@ -704,6 +811,50 @@ class PanelUiSlotsTestSuite(unittest.TestCase):
         self.assertEqual(mode_back, "full")
         self.assertEqual(archive_btn.cget("text"), "🧊 版本冷库 (Archive)")
         self.assertEqual(app._full_nav_row_frames, [])
+
+    def test_12_start_hidden_and_headless_hud_suppress_desktop_popup(self) -> None:
+        # 1) 显式 start_hidden=True：主窗与 HUD 即使开启常驻模式也保持 withdrawn 不弹出真窗
+        try:
+            with patch.object(panel_mod.AcerolaOrionApp, "refresh_all_async", lambda self, silent=False: None):
+                app = panel_mod.AcerolaOrionApp(
+                    auto_refresh_ms=0,
+                    enable_tray=False,
+                    enable_hud=True,
+                    initial_mode="full",
+                    start_hidden=True,
+                )
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable in headless environment: {exc}")
+            return
+        self._apps.append(app)
+        self.assertEqual(app.state(), "withdrawn")
+        self.assertIsNotNone(app._hud_win)
+        assert app._hud_win is not None
+        self.assertTrue(app._hud_win._suppress_show)
+
+        app.set_hud_mode("always")
+        self.assertTrue(app._hud_win._is_shown)
+        self.assertEqual(app._hud_win.state(), "withdrawn")
+        app.set_hud_mode("off")
+        self.assertFalse(app._hud_win._is_shown)
+        self.assertEqual(app._hud_win.state(), "withdrawn")
+
+        # 2) 环境变量 ACEROLA_ORION_HEADLESS_TEST=1 兜底同样生效
+        with patch.dict(os.environ, {"ACEROLA_ORION_HEADLESS_TEST": "1"}):
+            with patch.object(panel_mod.AcerolaOrionApp, "refresh_all_async", lambda self, silent=False: None):
+                app_env = panel_mod.AcerolaOrionApp(
+                    auto_refresh_ms=0,
+                    enable_tray=False,
+                    enable_hud=True,
+                    initial_mode="full",
+                )
+            self._apps.append(app_env)
+            self.assertEqual(app_env.state(), "withdrawn")
+            assert app_env._hud_win is not None
+            self.assertTrue(app_env._hud_win._suppress_show)
+            app_env.set_hud_mode("always")
+            self.assertTrue(app_env._hud_win._is_shown)
+            self.assertEqual(app_env._hud_win.state(), "withdrawn")
 
 
 if __name__ == "__main__":

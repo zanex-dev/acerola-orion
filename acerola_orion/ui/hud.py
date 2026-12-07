@@ -7,6 +7,7 @@ Acerola-Orion KV 缓存雷达悬浮胶囊窗口 (acerola_orion/ui/hud.py)
 
 from __future__ import annotations
 
+import os
 import time
 import tkinter as tk
 from typing import Any, Callable, Optional, Sequence, Tuple
@@ -32,6 +33,13 @@ from .theme import (
 )
 
 
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _is_headless_test_env() -> bool:
+    return str(os.environ.get("ACEROLA_ORION_HEADLESS_TEST") or "").strip().lower() in _TRUTHY_ENV_VALUES
+
+
 class CacheRadarHudWindow(tk.Toplevel):
     """
     Frameless, always-on-top High-DPI Obsidian+Crimson mini floating capsule HUD (100% passive read-only).
@@ -53,9 +61,11 @@ class CacheRadarHudWindow(tk.Toplevel):
         on_select_target: Optional[Callable[[str, str], Any]] = None,
         on_copy_compact: Optional[Callable[[], Any]] = None,
         extra_menu_provider: Optional[Callable[[], Sequence[Any]]] = None,
+        suppress_show: bool = False,
     ) -> None:
         super().__init__(master, bg=BG_ROOT)
         self.withdraw()
+        self._suppress_show: bool = bool(suppress_show) or _is_headless_test_env()
         self._dpi_scale = max(1.0, float(dpi_scale))
         self._saved_pos: Optional[Tuple[int, int]] = initial_pos
         self._on_drag_end = on_drag_end
@@ -304,19 +314,21 @@ class CacheRadarHudWindow(tk.Toplevel):
                 self._ensure_geometry()
             if not self._is_shown:
                 self._is_shown = True
-                try:
-                    self.deiconify()
-                    self.lift()
-                    self.attributes("-topmost", True)
-                except Exception:
-                    pass
+                if not self._suppress_show:
+                    try:
+                        self.deiconify()
+                        self.lift()
+                        self.attributes("-topmost", True)
+                    except Exception:
+                        pass
         else:
             if self._is_shown:
                 self._is_shown = False
-                try:
-                    self.withdraw()
-                except Exception:
-                    pass
+                if not self._suppress_show:
+                    try:
+                        self.withdraw()
+                    except Exception:
+                        pass
 
     def _on_press(self, event: tk.Event) -> None:  # type: ignore[type-arg]
         try:

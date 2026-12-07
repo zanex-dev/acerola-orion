@@ -69,11 +69,11 @@ def render_telemetry_report(
 
     ls = r.log_stats
     sc = ls.sidecar
-    lines.append("\n【3】 🛡️ 今日旁路风控延迟与拥堵体征 (Today's Sidecar Risk Monitor & Congestion)")
+    lines.append("\n【3】 🛡️ 今日本地延迟与拥堵统计 (Today's Local Latency & Congestion)")
     lines.append(
-        f"  ● 旁路安全审查   : 今日触发 {sc.eval_count} 次 "
-        f"(一审失败={getattr(sc, 'stage1_fail_count', 0)} / 二审失败={getattr(sc, 'stage2_fail_count', 0)}) | "
-        f"平均附加耗时 {sc.avg_ms:.0f} ms | 峰值 {sc.max_ms:.0f} ms | 10s卡死超时 {sc.timeout_count} 次"
+        f"  ● 本地日志监控   : 今日触发 {sc.eval_count} 次 "
+        f"(阶段一失败={getattr(sc, 'stage1_fail_count', 0)} / 阶段二失败={getattr(sc, 'stage2_fail_count', 0)}) | "
+        f"平均附加耗时 {sc.avg_ms:.0f} ms | 峰值 {sc.max_ms:.0f} ms | 10s超时 {sc.timeout_count} 次"
     )
     lines.append(
         f"  ● 限流拥堵计数   : 今日容量耗尽/排队={ls.capacity_exhausted_count} 次 | "
@@ -127,43 +127,42 @@ def render_ledger_report(
 
     lines.append("\n【A】 📅 每日 Token 用量与预设价格估算")
     lines.append(
-        f"  {'日期':<12} {'会话':>4} {'步数':>5} {'新鲜Input':>12} {'缓存读取Cache':>14} {'输出Output':>11} {'1.0x估算':>9} {'0.5x估算':>10} {'1.5x预设倍率估':>10}"
+        f"  {'日期':<12} {'会话':>4} {'步数':>5} {'新鲜Input':>12} {'缓存读取Cache':>14} {'输出Output':>11} {'1.0x估算':>9} {'本地估算权重':>10}"
     )
     lines.append("  " + "─" * 78)
     tot_in = tot_ca = tot_out = 0
-    tot_1x = tot_in05 = tot_15x = 0.0
+    tot_1x = tot_agy = 0.0
     for d in daily:
         tot_in += d.input_tokens
         tot_ca += d.cache_read_tokens
         tot_out += d.output_tokens
         tot_1x += d.usd_1x
-        tot_in05 += d.usd_intro
-        tot_15x += d.usd_agy_est
+        tot_agy += d.usd_agy_est
         lines.append(
             f"  {d.local_date:<12} {d.sessions:>4} {d.steps:>5} "
             f"{d.input_tokens:>12,} {d.cache_read_tokens:>14,} {d.output_tokens:>11,} "
-            f"${d.usd_1x:>8.2f} ${d.usd_intro:>9.2f} ${d.usd_agy_est:>9.2f}"
+            f"${d.usd_1x:>8.2f} ${d.usd_agy_est:>9.2f}"
         )
     if daily:
         lines.append("  " + "─" * 78)
         lines.append(
             f"  {'合计 Total':<12} {'-':>4} {'-':>5} "
             f"{tot_in:>12,} {tot_ca:>14,} {tot_out:>11,} "
-            f"${tot_1x:>8.2f} ${tot_in05:>9.2f} ${tot_15x:>9.2f}"
+            f"${tot_1x:>8.2f} ${tot_agy:>9.2f}"
         )
     else:
         lines.append("  (暂无本地会话 Token 记录)")
 
     lines.append(f"\n【B】 🧠 近 {days} 天按模型家族拆分消耗与倍率审计 (Model Family Breakdown)")
     lines.append(
-        f"  {'模型家族':<24} {'池':<6} {'步数':>5} {'Input+Cache':>14} {'Output':>10} {'1.0x估算':>9} {'AGY估算权重':>10}  {'倍率状态'}"
+        f"  {'模型家族':<24} {'池':<6} {'步数':>5} {'Input+Cache':>14} {'Output':>10} {'1.0x估算':>9} {'本地估算权重':>10}  {'倍率状态'}"
     )
     lines.append("  " + "─" * 78)
     for m in models:
         lines.append(
             f"  {m.family_label:<24} {m.quota_group:<6} {m.steps:>5} "
             f"{(m.input_tokens + m.cache_read_tokens):>14,} {m.output_tokens:>10,} "
-            f"${m.usd_1x:>8.2f} ${m.usd_agy_est:>9.2f}  {m.multiplier_note}"
+            f"${m.usd_1x:>8.2f} ${m.usd_agy_est:>9.2f}  {m.live_rate_note or m.multiplier_note}"
         )
 
     lines.append("\n【C】 💬 最近活跃会话用量 Top 8 (Recent Sessions)")
@@ -177,6 +176,18 @@ def render_ledger_report(
     lines.append("\n【D】 🔍 配额快照与本机步骤比对")
     lines.append(f"  ● 历史水位快照数 : {audit.total_snapshots} 笔 (最新: {audit.latest_snapshot_ts or '刚刚'})")
     lines.append(f"  ● 快照分析       : {audit.verdict}")
+    if audit.model_rates:
+        lines.append("  ● 按模型实测费率:")
+        for rate in audit.model_rates.values():
+            multiplier = f"实测 {rate.observed_multiplier:.2f}x" if rate.observed_multiplier is not None else "实测倍率待锚定"
+            pool_5h = f"${rate.implied_5h_pool_usd:.2f}" if rate.implied_5h_pool_usd is not None else "-"
+            pool_weekly = f"${rate.implied_weekly_pool_usd:.2f}" if rate.implied_weekly_pool_usd is not None else "-"
+            lines.append(
+                f"    - {rate.family_label} [{rate.quota_group}]: {multiplier} | "
+                f"5h池={pool_5h} | 周池={pool_weekly} | 样本={rate.pure_sample_count} | {rate.status_note}"
+            )
+    for alert in audit.rate_drift_alerts:
+        lines.append(f"  ● 费率漂移告警: {alert}")
     if audit.phantom_drains:
         lines.append(f"  ● ⚠️ 本机无匹配步骤的配额下降 ({len(audit.phantom_drains)} 次):")
         for p in audit.phantom_drains[-4:]:

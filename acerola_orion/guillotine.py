@@ -419,7 +419,7 @@ def retire_legacy_orphan_killer() -> Dict[str, Any]:
 
 
 def _resolve_pythonw_executable() -> str:
-    exe = Path(sys.executable)
+    exe = Path(sys.executable).resolve()
     pw = exe.with_name("pythonw.exe")
     if pw.is_file():
         return str(pw)
@@ -449,8 +449,7 @@ def start_guard_background() -> Dict[str, Any]:
     pyw = _resolve_pythonw_executable()
     pkg_root = str(Path(__file__).resolve().parent.parent)
     creationflags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     )
     proc = subprocess.Popen(
@@ -483,7 +482,9 @@ def start_guard_background() -> Dict[str, Any]:
 
 def _vbs_quote(s: str) -> str:
     """Escape an arbitrary string as a safe VBScript string literal (doubling `\"` -> `\"\"`)."""
-    clean = str(s).replace("\r", "").replace("\n", "")
+    clean = str(s)
+    if any(char in clean for char in ("\r", "\n", "\x00")):
+        raise ValueError("VBScript literals cannot contain control characters")
     return '"' + clean.replace('"', '""') + '"'
 
 
@@ -493,13 +494,38 @@ def _ps_single_quote(s: str) -> str:
     return "'" + clean.replace("'", "''") + "'"
 
 
-def _build_guard_launcher_vbs(pyw: str, pkg_root: str) -> str:
+_GUARD_LAUNCHER_MARKER = "' Acerola-Orion managed guard launcher v1"
+
+
+def _build_guard_launcher_vbs(pyw: str, pkg_root: str, home: Optional[str] = None) -> str:
+    for path in (pyw, pkg_root, home):
+        if path is not None and (not str(path) or any(char in str(path) for char in ('"', '\r', '\n', '\x00'))):
+            raise ValueError("Invalid guard launcher path")
     cmd_line = f'"{pyw}" -m acerola_orion guard daemon'
     return (
         'Set ws = CreateObject("WScript.Shell")\r\n'
         f"ws.CurrentDirectory = {_vbs_quote(pkg_root)}\r\n"
-        f"ws.Run {_vbs_quote(cmd_line)}, 0, False\r\n"
+        f"{_GUARD_LAUNCHER_MARKER}\r\n"
+        + (f'ws.Environment("PROCESS")("ACEROLA_ORION_HOME") = {_vbs_quote(home)}\r\n' if home is not None else "")
+        + f"ws.Run {_vbs_quote(cmd_line)}, 0, False\r\n"
     )
+
+
+def _is_managed_guard_launcher(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file() or getattr(path.lstat(), "st_file_attributes", 0) & 0x0400:
+        return False
+    return _GUARD_LAUNCHER_MARKER.encode("utf-16-le") in path.read_bytes()
+
+
+def write_guard_launcher() -> Path:
+    """Generate or atomically refresh the marked launcher in the resolved data directory."""
+    home = get_data_dir().resolve()
+    launcher = home / "start_guard_silent.vbs"
+    if (launcher.exists() or launcher.is_symlink()) and not _is_managed_guard_launcher(launcher):
+        raise ValueError("Unmanaged guard launcher preserved")
+    body = _build_guard_launcher_vbs(_resolve_pythonw_executable(), str(Path(__file__).resolve().parent.parent), str(home))
+    atomic_write_text(launcher, body, encoding="utf-16")
+    return launcher
 
 
 def stop_guard_daemon() -> Dict[str, Any]:
@@ -529,11 +555,7 @@ def install_guard_autostart() -> Dict[str, Any]:
     if sys.platform != "win32":
         return {"ok": False, "message": "仅支持 Windows 计划任务注册"}
 
-    pyw = _resolve_pythonw_executable()
-    pkg_root = str(Path(__file__).resolve().parent.parent)
-    launcher_vbs = get_data_dir() / "start_guard_silent.vbs"
-    vbs_body = _build_guard_launcher_vbs(pyw, pkg_root)
-    atomic_write_text(launcher_vbs, vbs_body, encoding="utf-16")
+    launcher_vbs = write_guard_launcher()
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     vbs_arg_quoted = _ps_single_quote(f'"{launcher_vbs}"')
@@ -584,23 +606,35 @@ def install_guard_autostart() -> Dict[str, Any]:
 def uninstall_guard_autostart() -> Dict[str, Any]:
     stop_res = stop_guard_daemon()
     launcher_vbs = get_data_dir() / "start_guard_silent.vbs"
-    launcher_vbs.unlink(missing_ok=True)
+    launcher_removed = False
+    if launcher_vbs.is_file() and _is_managed_guard_launcher(launcher_vbs):
+        launcher_vbs.unlink()
+        launcher_removed = True
     task_removed = False
+    task_error = ""
     if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         try:
             d = subprocess.run(
                 ["schtasks.exe", "/Delete", "/TN", SCHEDULED_TASK_NAME, "/F"],
                 capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5.0,
                 creationflags=creationflags,
             )
             task_removed = d.returncode == 0
-        except Exception:
-            pass
+            if not task_removed:
+                task_error = (d.stderr or d.stdout or "").strip()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            task_error = str(exc)
     return {
         "ok": task_removed and bool(stop_res.get("ok")),
         "task_removed": task_removed,
+        "launcher_vbs": str(launcher_vbs),
+        "launcher_removed": launcher_removed,
+        "task_error": task_error,
         "stop_result": stop_res,
         "message": f"登录任务移除={task_removed}，守卫状态：{stop_res.get('message')}",
     }

@@ -7,7 +7,7 @@ Orion-Telemetry 本地配额与运行体征遥测引擎 (acerola_orion/telemetry
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import math
 import os
@@ -194,12 +194,10 @@ def _seconds_until_iso(iso_str: str) -> Optional[float]:
         s = iso_str.strip()
         if not s:
             return None
-        if s.endswith("Z") or s.endswith("z"):
-            s = s[:-1] + "+00:00"
         target = datetime.fromisoformat(s)
         if target.tzinfo is None:
-            target = target.replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
+            target = target.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
         val = float((target - now).total_seconds())
         return val if math.isfinite(val) else None
     except Exception:

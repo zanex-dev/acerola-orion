@@ -38,7 +38,7 @@ def build_ledger_tab(app: Any) -> None:
         font=("Microsoft YaHei UI", 9, "bold"),
     ).pack(anchor="w")
 
-    cols_daily = ("date", "sessions", "steps", "input", "cache", "output", "u1x", "uintro", "uagy")
+    cols_daily = ("date", "sessions", "steps", "input", "cache", "output", "u1x", "uagy")
     headers_daily = [
         ("date", "日期", 95, "center"),
         ("sessions", "会话数", 65, "e"),
@@ -47,8 +47,7 @@ def build_ledger_tab(app: Any) -> None:
         ("cache", "缓存读取 Cache", 125, "e"),
         ("output", "输出 Output", 105, "e"),
         ("u1x", "1.0x 官方原价", 105, "e"),
-        ("uintro", "0.5x 承诺首发价", 110, "e"),
-        ("uagy", "1.5x AGY预设倍率估", 115, "e"),
+        ("uagy", "AGY 估算权重", 115, "e"),
     ]
     app.tree_daily = app._create_scrolled_treeview(
         app.tab_ledger, cols_daily, headers_daily, height=5, expand=False
@@ -71,7 +70,7 @@ def build_ledger_tab(app: Any) -> None:
         ("output", "Output", 100, "e"),
         ("u1x", "1.0x 原价", 95, "e"),
         ("uagy", "AGY 实际权重估", 110, "e"),
-        ("note", "费率审计状态", 180, "w"),
+        ("note", "实时费率审计", 230, "w"),
     ]
     app.tree_models = app._create_scrolled_treeview(
         app.tab_ledger, cols_mod, headers_mod, height=4, expand=False
@@ -114,12 +113,17 @@ def refresh_ledger_tab_data(
         t_summary = (
             f"📌 今日用量 ({today_str}): {today_row.sessions} 个会话 / {today_row.steps} 步  |  "
             f"Input={today_row.input_tokens:,}  Cache={today_row.cache_read_tokens:,}  Output={today_row.output_tokens:,}  |  "
-            f"1.0x原价=${today_row.usd_1x:.2f}  (0.5x估算=${today_row.usd_intro:.2f} / 1.5x预设倍率估=${today_row.usd_agy_est:.2f})\n"
+            f"1.0x标准价=${today_row.usd_1x:.2f}  (AGY权重估=${today_row.usd_agy_est:.2f})\n"
             f"🔍 快照分析: {audit.verdict}"
         )
     else:
         t_summary = f"📌 今日暂无 Token 记录  |  🔍 快照分析: {audit.verdict}"
-    app.lbl_auditor_banner.configure(text=t_summary)
+    rate_alerts = getattr(audit, "rate_drift_alerts", []) or []
+    if rate_alerts:
+        t_summary += "\n⚠️ 费率异动: " + "；".join(str(alert) for alert in rate_alerts)
+    app.lbl_auditor_banner.configure(
+        text=t_summary, fg=ACCENT_ROSE if rate_alerts else ACCENT_CYAN,
+    )
 
     app.tree_daily.delete(*app.tree_daily.get_children())
     for d in daily:
@@ -134,7 +138,6 @@ def refresh_ledger_tab_data(
                 f"{d.cache_read_tokens:,}",
                 f"{d.output_tokens:,}",
                 f"${d.usd_1x:.2f}",
-                f"${d.usd_intro:.2f}",
                 f"${d.usd_agy_est:.2f}",
             ),
         )
@@ -152,7 +155,7 @@ def refresh_ledger_tab_data(
                 f"{m.output_tokens:,}",
                 f"${m.usd_1x:.2f}",
                 f"${m.usd_agy_est:.2f}",
-                m.multiplier_note,
+                getattr(m, "live_rate_note", "") or m.multiplier_note,
             ),
         )
 

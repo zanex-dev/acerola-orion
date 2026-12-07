@@ -427,6 +427,90 @@ class TestPluginVersionVault(unittest.TestCase):
         spawned_cmd = m_popen.call_args[0][0]
         self.assertEqual(spawned_cmd[1:4], ["-m", "acerola_orion.plugins.version_vault", "--run-worker"])
 
+    def test_or02_source_changes_after_verification_are_preserved(self):
+        vault = WorkspaceVersionVault(vault_dir=self.vault_dir, config_path=self.config_path)
+        real_verify = vault._verify_bidirectional_integrity
+        for change in ("rewrite", "replace", "new_file"):
+            src = self.ws_dir / change
+            src.mkdir()
+            file = src / "v1.txt"
+            file.write_text("v1", encoding="utf-8")
+            changed = False
+            def verify(source, stage, manifest):
+                nonlocal changed
+                real_verify(source, stage, manifest)
+                if not changed:
+                    changed = True
+                    if change == "new_file":
+                        (src / "new.txt").write_text("v2", encoding="utf-8")
+                    else:
+                        if change == "replace":
+                            file.unlink()
+                        file.write_text("v2", encoding="utf-8")
+            with mock.patch.object(vault, "_verify_bidirectional_integrity", side_effect=verify):
+                result = vault.seal_items_sync([src], evict_source=True)
+            with self.subTest(change=change):
+                self.assertTrue(result["ok"], result)
+                self.assertFalse(vault.list_snapshots()[0].source_evicted)
+                self.assertEqual((src / ("new.txt" if change == "new_file" else "v1.txt")).read_text(), "v2")
+
+    def test_or03_restore_failure_keeps_existing_target(self):
+        vault = WorkspaceVersionVault(vault_dir=self.vault_dir, config_path=self.config_path)
+        from acerola_orion.plugins import version_vault as module
+        for kind in ("file", "dir"):
+            src = self.ws_dir / kind
+            if kind == "dir":
+                src.mkdir()
+                (src / "a").write_text("archived-a")
+                (src / "b").write_text("archived-b")
+            else:
+                src.write_text("archived")
+            vault.seal_items_sync([src], evict_source=False)
+            snap = next(record for record in vault.list_snapshots() if Path(record.source_path) == src)
+            target = src / "a" if kind == "dir" else src
+            target.write_text("current")
+            real_copy = module.shutil.copy2
+            real_replace = module.os.replace
+            for point in ("copy", "switch"):
+                copies = 0
+                def copy(source, dest, *args, **kwargs):
+                    nonlocal copies
+                    copies += 1
+                    if copies == (2 if kind == "dir" else 1):
+                        raise OSError("injected copy failure")
+                    return real_copy(source, dest, *args, **kwargs)
+                def replace(source, dest):
+                    if Path(dest) == src:
+                        raise OSError("injected switch failure")
+                    return real_replace(source, dest)
+                with self.subTest(kind=kind, point=point):
+                    with mock.patch.object(module.shutil, "copy2", side_effect=copy if point == "copy" else real_copy), mock.patch.object(module.os, "replace", side_effect=replace if point == "switch" else real_replace):
+                        with self.assertRaises(OSError):
+                            vault.restore_snapshot(snap.snapshot_id, force=True)
+                    self.assertEqual(target.read_text(), "current")
+
+    @unittest.skipUnless(os.name == "nt", "Windows 后台进程启动契约")
+    def test_async_worker_windows_hidden_flags_and_pythonw_fallback(self) -> None:
+        vault = WorkspaceVersionVault(vault_dir=self.vault_dir, config_path=self.config_path)
+        executable = self.root / "python.exe"
+        pythonw = executable.with_name("pythonw.exe")
+        for available in (False, True):
+            if available:
+                pythonw.touch()
+            with self.subTest(pythonw_available=available), mock.patch(
+                "acerola_orion.plugins.version_vault.sys.executable", str(executable)
+            ), mock.patch("acerola_orion.plugins.version_vault.subprocess.Popen") as popen:
+                popen.return_value.pid = 42424
+                vault.spawn_async_worker(max_jobs=7)
+                self.assertEqual(popen.call_args.args[0][0], str(pythonw if available else executable))
+                kwargs = popen.call_args.kwargs
+                flags = kwargs["creationflags"]
+                self.assertEqual(flags, subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+                self.assertFalse(flags & subprocess.DETACHED_PROCESS)
+                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                self.assertTrue(kwargs["close_fds"])
+                self.assertIs(kwargs["stdout"], kwargs["stderr"])
+
     def test_04_scanner_protection_guardrails(self) -> None:
         """Verify `.orion-vault-keep` and editable-root hard protection in scanner."""
         keep_dir = self.ws_dir / "proj_keep" / "_versions"

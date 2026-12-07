@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import inspect
 import json
 import os
@@ -88,9 +88,9 @@ class VaultTrayActionResult:
 
 def _utc_now_iso(ts: Optional[float] = None) -> str:
     dt = (
-        datetime.now(timezone.utc)
+        datetime.now(UTC)
         if ts is None
-        else datetime.fromtimestamp(float(ts), tz=timezone.utc)
+        else datetime.fromtimestamp(float(ts), tz=UTC)
     )
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1309,7 +1309,7 @@ class VersionVaultPlugin:
         }
 
     # ------------------------------------------------------------------
-    # 3. Desktop Launchers (`agyrun://` & `version-seal` compatibility)
+    # 3. Desktop Launchers (`version-seal` compatibility)
     # ------------------------------------------------------------------
     def extra_launchers(
         self, py_exe: str, pyw_exe: str, pkg_root: Path | str

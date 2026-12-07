@@ -6,8 +6,8 @@ Runs entirely inside isolated TemporaryDirectory() with zero external network or
 
 from __future__ import annotations
 
-from contextlib import closing, redirect_stdout
-from datetime import datetime, timezone
+from contextlib import closing, nullcontext, redirect_stdout
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 import io
 import json
@@ -213,6 +213,8 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
                     repo_root / "AGENTS.md",
                     repo_root / "README.md",
                     repo_root / "README_ZH.md",
+                    repo_root / "PROTOCOL.md",
+                    repo_root / "PROTOCOL_ZH.md",
                     repo_root / "CHANGELOG.md",
                     repo_root / "CHANGELOG_ZH.md",
                 ]
@@ -242,8 +244,80 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
         c4 = constants.classify_model("Gemini 4 Carbon (High)")
         self.assertEqual(c4.family_id, "4c")
         self.assertAlmostEqual(c4.compute_usd(1_000_000, 0, 100_000, 1.0), 6.0)
-        self.assertAlmostEqual(c4.compute_usd(1_000_000, 0, 100_000, c4.promised_multiplier), 3.0)
-        self.assertAlmostEqual(c4.compute_usd(1_000_000, 0, 100_000, c4.suspected_agy_multiplier), 9.0)
+        self.assertAlmostEqual(c4.compute_usd(1_000_000, 0, 100_000, c4.promised_multiplier), 6.0)
+        self.assertAlmostEqual(c4.compute_usd(1_000_000, 0, 100_000, c4.estimated_multiplier), 15.0)
+        for name in ("Argon", "3.8 Flash"):
+            with self.subTest(model=name):
+                self.assertEqual(constants.classify_model(name).family_id, "gemini-other")
+        daily = ledger_mod.DailyUsageRow("2026-12-01", 1, 1, 10, 20, 30, 1.58, 0.79, 2.37)
+        report = cli_render.render_ledger_report([daily], [], [], ledger_mod.RateAuditReport())
+        daily_section = report.split("【A】", 1)[1].split("【B】", 1)[0]
+        self.assertIn("本地估算权重", daily_section)
+        self.assertNotIn("0.5x估算", report)
+        self.assertNotIn("0.79", report)
+        self.assertNotIn("4A/4C", report)
+        alert = "Gemini 4 Carbon ⚠️突升1.5x"
+        rate = ledger_mod.ModelRateAudit(
+            family_id="4c", family_label="Gemini 4 Carbon", quota_group="gemini",
+            pure_sample_count=8, observed_multiplier=2.5, implied_5h_pool_usd=40.0,
+            status_note="相对 Gemini 4 Neon 实测", drift_alert="⚠️突升1.5x",
+        )
+        audit = ledger_mod.RateAuditReport(model_rates={"4c": rate}, rate_drift_alerts=[alert])
+        model = ledger_mod.ModelUsageRow(
+            family_id="4c", family_label=rate.family_label, quota_group="gemini",
+            steps=1, input_tokens=10, cache_read_tokens=20, output_tokens=30,
+            usd_1x=1.58, usd_intro=0.79, usd_agy_est=2.37,
+            multiplier_note="预设倍率回退", live_rate_note="实测 2.50x (5h≈$40)",
+        )
+        report = cli_render.render_ledger_report([daily], [model], [], audit)
+        model_section = report.split("【B】", 1)[1].split("【C】", 1)[0]
+        audit_section = report.split("【D】", 1)[1]
+        self.assertIn(model.live_rate_note, model_section)
+        self.assertNotIn(model.multiplier_note, model_section)
+        for expected in (rate.family_label, "2.50x", "$40.00", rate.status_note, alert):
+            self.assertIn(expected, audit_section)
+        model.live_rate_note = ""
+        fallback = cli_render.render_ledger_report([], [model], [], ledger_mod.RateAuditReport())
+        self.assertIn(model.multiplier_note, fallback)
+        pending = ledger_mod.ModelRateAudit(
+            family_id="4n", family_label="Gemini 4 Neon", quota_group="gemini",
+            status_note="样本少",
+        )
+        pending_report = cli_render.render_ledger_report(
+            [], [], [], ledger_mod.RateAuditReport(model_rates={"4n": pending})
+        )
+        self.assertIn("样本少", pending_report)
+        self.assertNotIn("None", pending_report)
+        with patch.object(cli_main, "OrionLedger") as ledger_class, patch.object(
+            cli_main, "collect_telemetry", return_value=SimpleNamespace()
+        ):
+            ledger = ledger_class.return_value
+            ledger.get_daily_summary.return_value = [daily]
+            ledger.get_model_breakdown.return_value = [model]
+            ledger.get_recent_sessions.return_value = []
+            ledger.compute_rate_audit.return_value = audit
+            for command in ("ledger", "audit"):
+                for as_json in (False, True):
+                    with self.subTest(command=command, as_json=as_json):
+                        ledger.reset_mock()
+                        output = io.StringIO()
+                        args = [command] + (["--days", "14"] if command == "ledger" else [])
+                        if as_json:
+                            args.append("--json")
+                        with redirect_stdout(output):
+                            self.assertEqual(cli_main.main(args), 0)
+                        if command == "ledger":
+                            ledger.get_model_breakdown.assert_called_once_with(days=14, audit=audit)
+                            calls = [call[0] for call in ledger.mock_calls]
+                            self.assertLess(calls.index("compute_rate_audit"), calls.index("get_model_breakdown"))
+                        if as_json:
+                            payload = json.loads(output.getvalue())
+                            audit_payload = payload["audit"] if command == "ledger" else payload
+                            self.assertEqual(audit_payload["model_rates"]["4c"]["observed_multiplier"], 2.5)
+                            self.assertEqual(audit_payload["rate_drift_alerts"], [alert])
+                        else:
+                            for expected in (rate.family_label, "2.50x", "$40.00", alert):
+                                self.assertIn(expected, output.getvalue())
         n4 = constants.classify_model("Gemini 4 Neon (High)")
         self.assertEqual(n4.family_id, "4n")
         self.assertEqual(n4.quota_group, "gemini")
@@ -636,7 +710,7 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
         ann.mkdir(parents=True)
         (ann / f"{cid}.pbtxt").write_text('subtitle: "Ignore"\ntitle: "\\351\\233\\205\\350\\265\\233"\n', encoding="utf-8")
 
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         (conv_dir / ".system_generated" / "logs" / "transcript.jsonl").write_text(
             json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Model Selection` from X to Gemini 4 Carbon (High)."}) + "\n"
             + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": now_iso, "input_tokens": 1000, "cache_read_input_tokens": 500, "output_tokens": 200}) + "\n",
@@ -1019,7 +1093,9 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
 
         try:
             with patch.object(panel_mod.AcerolaOrionApp, "refresh_all_async", lambda self, silent=False: None):
-                app = panel_mod.AcerolaOrionApp(auto_refresh_ms=0, enable_tray=False, initial_mode="full")
+                app = panel_mod.AcerolaOrionApp(
+                    auto_refresh_ms=0, enable_tray=False, initial_mode="full", start_hidden=True
+                )
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable in headless environment: {exc}")
             return
@@ -1104,7 +1180,7 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
             (cdir / ".user_uploaded").mkdir(parents=True, exist_ok=True)
             (cdir / ".user_uploaded" / "private.png").write_bytes(b"SKIP_ME")
             (ann / f"{cid}.pbtxt").write_text(f'title: "{title}"\n', encoding="utf-8")
-            iso = datetime.fromtimestamp(ep, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            iso = datetime.fromtimestamp(ep, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             tp = cdir / ".system_generated" / "logs" / "transcript.jsonl"
             tp.write_text(
                 json.dumps(
@@ -1155,7 +1231,13 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
 
         try:
             with patch.object(panel_mod.AcerolaOrionApp, "refresh_all_async", lambda self, silent=False: None):
-                app = panel_mod.AcerolaOrionApp(auto_refresh_ms=0, enable_tray=False, enable_hud=True, initial_mode="full")
+                app = panel_mod.AcerolaOrionApp(
+                    auto_refresh_ms=0,
+                    enable_tray=False,
+                    enable_hud=True,
+                    initial_mode="full",
+                    start_hidden=True,
+                )
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable in headless environment: {exc}")
             return
@@ -1175,13 +1257,14 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
             app.update_idletasks()
             self.assertLess(time.monotonic() - t0, 2.0)
 
-            # Verify Zen mode "cache" pill & HUD mode switching
-            app.deiconify()
+            # Verify Zen mode "cache" pill & HUD mode switching (staying withdrawn on interactive desktop)
+            self.assertEqual(app.state(), "withdrawn")
             app.set_hud_mode("always")
             self.assertEqual(app._hud_mode, "always")
             self.assertIsNotNone(app._hud_win)
             assert app._hud_win is not None
             self.assertTrue(app._hud_win._is_shown)
+            self.assertEqual(app._hud_win.state(), "withdrawn")
             app.set_hud_mode("off")
             self.assertFalse(app._hud_win._is_shown)
             app.toggle_view_mode("zen")
@@ -1296,7 +1379,7 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
 
         # A05/A06: Even median uses statistics.median & p3_5h_drop_pct is independent of p3_weekly_drop_pct
         book_m = ledger_mod.OrionLedger(self.tmp_path / "med.db", self.tmp_path / "nb", self.tmp_path / "na")
-        now = int(datetime.now(timezone.utc).timestamp()) - 800
+        now = int(datetime.now(UTC).timestamp()) - 800
         with book_m._connect(immediate=True) as conn:
             for i, f in enumerate((1.0, 0.99, 0.98)):
                 conn.execute(
@@ -1493,6 +1576,55 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
         compact_cb = next(it[1] for it in tray_items if it is not None and cache_radar.COMPACT_COMMAND_TEXT in it[0])
         compact_cb()
         self.assertEqual(app._last_copied_text, cache_radar.COMPACT_COMMAND_TEXT)
+
+    def test_or01_wal_backup_and_failed_restore_preserve_live_data(self):
+        env, vault = self._make_fake_vault_env()
+        cid = "deadbeef-1234-5678-9abc-def012345678"
+        self._populate_vault_conv(env, cid, "wal", "first", "second")
+        vault.sync_all()
+        live = env["conv_dir"] / f"{cid}.db"
+        with closing(sqlite3.connect(live)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("INSERT INTO steps VALUES (3, X'33')")
+            writer.commit()
+            real_replace = os.replace
+            def fail_live(src, dst):
+                if Path(dst) == live:
+                    raise PermissionError("injected replacement failure")
+                return real_replace(src, dst)
+            replacement = Mock(side_effect=PermissionError("injected replacement failure"))
+            with patch.object(vault_mod.os, "replace", side_effect=fail_live), patch.object(vault_mod, "_exclusive_sqlite_restore", return_value=nullcontext(SimpleNamespace(ReplaceFileW=replacement))):
+                with self.assertRaises(OSError):
+                    vault.restore_conversation(cid, force=True)
+            if os.name == "nt":
+                replacement.assert_called_once()
+                with self.assertRaises(OSError):
+                    vault.restore_conversation(cid, force=True)
+            self.assertEqual(writer.execute("SELECT COUNT(*) FROM steps").fetchone()[0], 3)
+            with closing(sqlite3.connect(vault.pre_restore_dir / f"{cid}_live_v1.db")) as backup:
+                self.assertEqual(backup.execute("SELECT COUNT(*) FROM steps").fetchone()[0], 3)
+            self.assertTrue(Path(str(live) + "-wal").is_file())
+        archived = vault.sessions_dir / cid / "conversation.db.gz"
+        before = archived.read_bytes()
+        with patch.object(vault_mod.sqlite3, "connect", side_effect=sqlite3.OperationalError("injected online backup failure")):
+            with self.assertRaises(sqlite3.Error):
+                vault._backup_conv_sqlite_gz(live, archived)
+        self.assertEqual(archived.read_bytes(), before)
+
+    def test_or01_invalid_staged_sqlite_cannot_replace_live_database(self):
+        import gzip
+        env, vault = self._make_fake_vault_env()
+        cid = "deadbeef-1234-5678-9abc-def012345678"
+        self._populate_vault_conv(env, cid, "invalid", "first", "second")
+        vault.sync_all()
+        live = env["conv_dir"] / f"{cid}.db"
+        original = live.read_bytes()
+        with gzip.open(vault.sessions_dir / cid / "conversation.db.gz", "wb") as archive:
+            archive.write(b"not a SQLite database")
+        with self.assertRaises(sqlite3.DatabaseError):
+            vault.restore_conversation(cid, force=True)
+        self.assertEqual(live.read_bytes(), original)
 
     def _make_fake_vault_env(self) -> tuple[dict[str, Path], vault_mod.OrionVault]:
         agy = self.tmp_path / "vault_agy"
@@ -1710,7 +1842,9 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
 
         try:
             with patch.object(panel_mod.AcerolaOrionApp, "refresh_all_async", lambda self, silent=False: None):
-                app = panel_mod.AcerolaOrionApp(auto_refresh_ms=0, enable_tray=False, initial_mode="full")
+                app = panel_mod.AcerolaOrionApp(
+                    auto_refresh_ms=0, enable_tray=False, initial_mode="full", start_hidden=True
+                )
         except tk.TclError as exc:
             self.skipTest(f"Tk display unavailable in headless environment: {exc}")
             return
@@ -1727,6 +1861,75 @@ class AcerolaOrionPublicSuite(unittest.TestCase):
             self.assertIn("已开启", app._btn_vault_switch.cget("text"))
         finally:
             app.exit_app()
+
+    def test_21_smart_guard_priority_and_anti_pingpong_hysteresis(self) -> None:
+        brain = self.tmp_path / "pingpong_brain"
+        ann = self.tmp_path / "pingpong_ann"
+        ann.mkdir(parents=True)
+        cid_warn_2x = "11111111-1111-4111-8111-111111111111"
+        cid_active_1x = "22222222-2222-4222-8222-222222222222"
+        cid_peer_1x = "33333333-3333-4333-8333-333333333333"
+        now_ep = 1_800_005_000.0
+
+        def _write_conv(cid: str, title: str, in_tok: int, cache_tok: int, out_tok: int, ep: float) -> Path:
+            cdir = brain / cid
+            (cdir / ".system_generated" / "logs").mkdir(parents=True, exist_ok=True)
+            (ann / f"{cid}.pbtxt").write_text(f'title: "{title}"\n', encoding="utf-8")
+            iso = datetime.fromtimestamp(ep, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            tp = cdir / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.write_text(
+                json.dumps(
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso,
+                        "input_tokens": in_tok,
+                        "cache_read_tokens": cache_tok,
+                        "output_tokens": out_tok,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(tp, ns=(int(ep * 1_000_000_000), int(ep * 1_000_000_000)))
+            return tp
+
+        # 1) 261K WARNING 窗不得被新写盘的 119K ACTIVE 窗抢占
+        _write_conv(cid_warn_2x, "Heavy 2x Warning", 21_000, 240_000, 3_000, now_ep - 205.0)
+        _write_conv(cid_active_1x, "Concurrent 119K", 19_000, 100_000, 1_000, now_ep - 2.0)
+
+        sampler = cache_radar.CacheRadarSampler(brain_dir=brain, annotations_dir=ann, target_mode="smart_guard")
+        st1 = sampler.sample(now_epoch=now_ep)
+        self.assertEqual(st1.conv_id, cid_warn_2x)
+        self.assertEqual(st1.phase, cache_radar.PHASE_WARNING)
+        self.assertTrue(st1.smart_guarded)
+
+        # 2) 即使 2x 窗口被续聊转回 ACTIVE，也仍高于同时写盘的 1x 活跃窗，避免 2x 警告条 3s 闪跳
+        _write_conv(cid_warn_2x, "Heavy 2x Active", 21_000, 240_000, 3_000, now_ep - 4.0)
+        _write_conv(cid_active_1x, "Concurrent 119K", 19_000, 100_000, 1_000, now_ep - 1.0)
+        st2 = sampler.sample(now_epoch=now_ep)
+        self.assertEqual(st2.conv_id, cid_warn_2x)
+        self.assertTrue(st2.is_over_2x)
+        self.assertTrue(st2.smart_guarded)
+
+        # 3) 当 2x 窗口彻底冷却并离开冷后 15s 预警窗后，自动退回 119K 活跃窗
+        _write_conv(cid_warn_2x, "Heavy 2x Cold", 21_000, 240_000, 3_000, now_ep - 300.0)
+        st3 = sampler.sample(now_epoch=now_ep)
+        self.assertEqual(st3.conv_id, cid_active_1x)
+        self.assertFalse(st3.smart_guarded)
+
+        # 4) 同风险档两 1x ≥100K 窗口在 <15s 间隔内交替写盘时保持当前窗口，防 3s 切窗乒乓
+        _write_conv(cid_peer_1x, "Peer 125K", 25_000, 100_000, 1_000, now_ep + 3.0)
+        st4 = sampler.sample(now_epoch=now_ep + 4.0)
+        self.assertEqual(st4.conv_id, cid_active_1x)
+        self.assertTrue(st4.smart_guarded)
+
+        # 5) 当新同档大窗持续领先当前窗 >=15s 后，平滑切换至新窗口
+        _write_conv(cid_peer_1x, "Peer 125K", 25_000, 100_000, 1_000, now_ep + 18.0)
+        st5 = sampler.sample(now_epoch=now_ep + 19.0)
+        self.assertEqual(st5.conv_id, cid_peer_1x)
+        self.assertFalse(st5.smart_guarded)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from datetime import datetime
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import queue
 import re
@@ -26,6 +27,11 @@ from tkinter import font as tkfont, ttk
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 _TRAILING_EN_PAREN_RE = re.compile(r"\s*\([A-Za-z0-9 _\-/&.]+\)\s*$")
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _is_headless_test_env() -> bool:
+    return str(os.environ.get("ACEROLA_ORION_HEADLESS_TEST") or "").strip().lower() in _TRUTHY_ENV_VALUES
 
 
 def _compact_tab_title(title: str) -> str:
@@ -188,10 +194,18 @@ class AcerolaOrionApp(tk.Tk):
         enable_tray: bool = True,
         initial_mode: Optional[str] = None,
         enable_hud: Optional[bool] = None,
+        start_hidden: bool = False,
     ) -> None:
         _enable_high_dpi()
         set_app_user_model_id(APP_USER_MODEL_ID)
         super().__init__()
+        self._start_hidden: bool = bool(start_hidden) or _is_headless_test_env()
+        if self._start_hidden:
+            # 测试/离屏启动时在首次布局与 DWM 绘制前即刻隐藏，避免交互桌面闪窗抢焦点
+            try:
+                self.withdraw()
+            except Exception:
+                pass
         self.auto_refresh_ms = auto_refresh_ms
         self._refresh_busy = False
         self._action_busy = False
@@ -264,7 +278,8 @@ class AcerolaOrionApp(tk.Tk):
         self.configure(bg=BG_ROOT)
         self._apply_window_geometry_for_mode(initial=True)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        _apply_win32_dark_chrome(self)
+        if not self._start_hidden:
+            _apply_win32_dark_chrome(self)
 
         self._plugin_host = PanelPluginHost(self)
         self._configure_styles()
@@ -288,6 +303,7 @@ class AcerolaOrionApp(tk.Tk):
                 on_select_target=self.set_radar_target,
                 on_copy_compact=self.copy_compact_command,
                 extra_menu_provider=self._plugin_host.collect_radar_menu_items,
+                suppress_show=self._start_hidden,
             )
 
         if enable_tray and sys.platform == "win32":
@@ -1014,9 +1030,9 @@ class AcerolaOrionApp(tk.Tk):
                 poll_state["offline"] = (not rep.ls_running) or (not rep.quota_buckets)
                 self._ledger.record_quota_from_telemetry(rep, event_type="panel_poll", min_interval_sec=300.0)
                 daily = self._ledger.get_daily_summary(days=14)
-                models = self._ledger.get_model_breakdown(days=14)
-                sessions = self._ledger.get_recent_sessions(limit=15)
                 audit = self._ledger.compute_rate_audit()
+                models = self._ledger.get_model_breakdown(days=14, audit=audit)
+                sessions = self._ledger.get_recent_sessions(limit=15)
                 series_fn = getattr(self._ledger, "get_recent_quota_series", None)
                 if callable(series_fn):
                     b_by_id = {b.bucket_id: b for b in rep.quota_buckets}

@@ -437,22 +437,24 @@ def refresh_hub_tab_data(
             text=f"127.0.0.1:{r.http_port} | 主进程 PID={r.main_pids}\n网络策略: {r.proxy_mode}"
         )
 
-    # Plate 2: Tier, 1.5x Preset Estimate Quick Look & Congestion
+    # Plate 2: Tier, estimated usage and congestion
     phantom_cnt = len(getattr(audit, "phantom_drains", []) or [])
     phantom_tag = "0疑似空耗" if phantom_cnt == 0 else f"⚠️异常掉点x{phantom_cnt}"
+    rate_alerts = getattr(audit, "rate_drift_alerts", []) or []
+    rate_tag = f" | ⚠️费率异动x{len(rate_alerts)}" if rate_alerts else ""
     if r.ls_running:
         tier_txt = r.paid_tier_name or r.paid_tier_id or r.user_tier_id or "未知 Tier"
         app.lbl_tier_main.configure(text=f"👑 {tier_txt}", fg=ACCENT_CYAN)
         sc = r.log_stats.sidecar
         td_usd = f"${today_row.usd_agy_est:.2f}" if today_row else "$0.00"
         app.lbl_tier_sub.configure(
-            text=f"今日预设倍率估: {td_usd} ({phantom_tag}) | 主429: {r.log_stats.http_429_503_count}次 (旁路{getattr(r.log_stats, 'aux_429_count', 0)}次)\n"
-            f"旁路审查均值: {sc.avg_ms:.0f} ms (10s超时 {sc.timeout_count} 次)"
+            text=f"今日等效消耗: {td_usd} ({phantom_tag}) | 主429: {r.log_stats.http_429_503_count}次 (旁路{getattr(r.log_stats, 'aux_429_count', 0)}次)\n"
+            f"本地监控延迟均值: {sc.avg_ms:.0f} ms (10s超时 {sc.timeout_count} 次){rate_tag}"
         )
     else:
         td_usd = f"${today_row.usd_agy_est:.2f}" if today_row else "$0.00"
         app.lbl_tier_main.configure(text=f"📒 今日账本 {td_usd}", fg=ACCENT_GOLD)
-        app.lbl_tier_sub.configure(text=f"对账体征: {phantom_tag} | 累计快照 {getattr(audit, 'total_snapshots', 0)} 笔")
+        app.lbl_tier_sub.configure(text=f"对账体征: {phantom_tag} | 累计快照 {getattr(audit, 'total_snapshots', 0)} 笔{rate_tag}")
 
     # Plate 3: Guillotine Process Guard
     g = r.guard
