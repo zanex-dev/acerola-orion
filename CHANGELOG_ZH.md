@@ -6,6 +6,19 @@
 
 日志格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [2.5.0] - 2026-12-08
+
+### 架构与运行基线
+- **Python 3.15+ 基线与 CI**：运行环境提升至 Python `>=3.15`，GitHub Actions checkout/setup-python 更新为 `@v7`。
+- **公开与私有解耦**：开放 8 个中立 `HookEvents` 与可选插件模块路径，使外部扩展独立于公开地基。
+- **三个隔离、显式启用的 Extras（`extras/`）**：拆分 `orion-dev-toolkit`、`orion-safety-guard` 与 `orion-shinobu-bridge`，按需独立启用。
+
+### 协议、文档与验证
+- **OR-01..OR-11 契约（`PROTOCOL.md`、`PROTOCOL_ZH.md`）**：明确归属边界、单向依赖、集成挂载点与故障降级约定。
+- **只读 Orion Pulse MCP 与中立费率遥测**：新增只读 Pulse CLI/MCP 入口，保留基于纯区间配额变化的中立斜率审计。
+- **纯方法论 EOQ 交接（`docs/EOQ_HANDOFF_GUIDE.md`）**：记录收口状态机与交接协议，不依赖私有自动化实现。
+- **Windows CI 测试修复**：比较前解析临时目录路径，兼容 Windows 8.3 短路径 CI 环境。
+
 ## [2.4.5] - 2026-11-26 — 旅途的终点（随仓白帽工作流套件、可逆装配器与洁净室门禁）
 
 > **「这是我们的最后一次更新，真的，这次绝不骗你（Re-Logic 语气）。可惜大版本已经上 2 回不去 1.4.5 了，2.4.5 精神续作凑合看吧 lol。」**

@@ -6,6 +6,19 @@ All notable changes to **`acerola-orion`** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-08
+
+### Architecture & Runtime
+- **Python 3.15+ Baseline & CI**: Raised the runtime baseline to Python `>=3.15` and updated GitHub Actions checkout/setup-python to `@v7`.
+- **Public/Private Decoupling**: Exposed eight neutral `HookEvents` and optional plugin module paths, keeping external extensions separate from the public core.
+- **Three Isolated Opt-In Extras (`extras/`)**: Separated `orion-dev-toolkit`, `orion-safety-guard`, and `orion-shinobu-bridge` into explicitly enabled packages.
+
+### Protocol, Documentation & Verification
+- **OR-01..OR-11 Contracts (`PROTOCOL.md`, `PROTOCOL_ZH.md`)**: Documented ownership boundaries, unidirectional dependencies, integration mount points, and fault degradation.
+- **Read-Only Orion Pulse MCP & Neutral Rate Telemetry**: Added the read-only Pulse CLI/MCP surface and retained neutral interval-based quota rate auditing.
+- **Pure Methodology EOQ Transfer (`docs/EOQ_HANDOFF_GUIDE.md`)**: Documented the handoff state machine and transfer protocol without private automation dependencies.
+- **Windows CI Test Fix**: Resolved temporary directory paths before comparison to support Windows 8.3 short-path CI runners.
+
 ## [2.4.5] - 2026-11-26 — Journey's End (Companion Workflow Suite, Reversible Installer & Clean-Room Gate)
 
 > *"Our final update, for real this time — we swear (in true Re-Logic fashion). Already on 2.x so we missed 1.4.5; 2.4.5 will have to do lol."*

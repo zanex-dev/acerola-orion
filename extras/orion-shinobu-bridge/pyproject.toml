@@ -7,7 +7,7 @@ name = "orion-shinobu-bridge"
 version = "0.1.0"
 description = "Opt-in local loopback bridge for Orion and Shinobu"
 requires-python = ">=3.15"
-dependencies = ["acerola-orion>=2.4.5"]
+dependencies = ["acerola-orion>=2.5.0"]
 
 [project.entry-points."acerola_orion.plugins"]
 shinobu_bridge = "orion_shinobu_bridge.plugins.shinobu_bridge:ShinobuBridgePlugin"

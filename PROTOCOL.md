@@ -4,7 +4,7 @@
   <a href="PROTOCOL.md"><strong>English</strong></a> · <a href="PROTOCOL_ZH.md"><strong>简体中文</strong></a> · <a href="README.md">README</a> · <a href="AGENTS.md">Architecture &amp; Agent Map</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-> **Contract Baseline**: `acerola-orion` **`v2.4.5`** · Python **`>=3.15`** · Dependencies: **`[]` (standard library + Win32 `ctypes`)** · License: **`PolyForm-Noncommercial-1.0.0`** · CLI: **`acerola-orion` / `orion`**
+> **Contract Baseline**: `acerola-orion` **`v2.5.0`** · Python **`>=3.15`** · Dependencies: **`[]` (standard library + Win32 `ctypes`)** · License: **`PolyForm-Noncommercial-1.0.0`** · CLI: **`acerola-orion` / `orion`**
 
 This contract describes the implemented local statistics protocol, read-only MCP surface, and optional Shinobu integrations. Source anchors are `acerola_orion/protocol.py`, `acerola_orion/bridges/shinobu.py`, `acerola_orion/plugins/shinobu_bridge.py`, and `acerola_orion/__main__.py`.
 

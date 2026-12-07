@@ -4,7 +4,7 @@
   <a href="PROTOCOL.md"><strong>English</strong></a> · <a href="PROTOCOL_ZH.md"><strong>简体中文</strong></a> · <a href="README_ZH.md">README</a> · <a href="AGENTS.md">架构与模块导览</a> · <a href="CHANGELOG_ZH.md">更新日志</a>
 </p>
 
-> **契约基线**：`acerola-orion` **`v2.4.5`** · Python **`>=3.15`** · 依赖：**`[]`（标准库 + Win32 `ctypes`）** · 许可证：**`PolyForm-Noncommercial-1.0.0`** · CLI：**`acerola-orion` / `orion`**
+> **契约基线**：`acerola-orion` **`v2.5.0`** · Python **`>=3.15`** · 依赖：**`[]`（标准库 + Win32 `ctypes`）** · 许可证：**`PolyForm-Noncommercial-1.0.0`** · CLI：**`acerola-orion` / `orion`**
 
 本文档描述已实现的本地统计协议、只读 MCP 接口与可选 Shinobu 集成。源码锚点为 `acerola_orion/protocol.py`、`acerola_orion/bridges/shinobu.py`、`acerola_orion/plugins/shinobu_bridge.py` 与 `acerola_orion/__main__.py`。
 
