@@ -17,8 +17,17 @@
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>English</strong></a> · <a href="README_ZH.md"><strong>简体中文</strong></a> · <a href="AGENTS.md">Architecture & Agent Map</a> · <a href="docs/PLUGIN_ARCHITECTURE.md">Plugin Architecture</a> · <a href="CHANGELOG.md">Changelog</a>
+  <a href="README.md"><strong>English</strong></a> · <a href="README_ZH.md"><strong>简体中文</strong></a> · <a href="PROTOCOL.md">Protocol</a> · <a href="AGENTS.md">Architecture & Agent Map</a> · <a href="docs/PLUGIN_ARCHITECTURE.md">Plugin Architecture</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+**In plain English**: Acerola-Orion is a **100% local, zero-external-network dashboard & safety companion** for Google Antigravity — it shows your exact quota and spending, protects conversations and old drafts from accidental deletion, and cleans up runaway background processes after you close the app.
+
+- **See exact AI quota & real spend at a glance**: Read 7-decimal `5h` / `weekly` remaining quota across model pools (`Gemini` & `3P`), get live 200K 2x double-billing warnings and Prompt KV cache countdowns, and browse your local token ledger instead of guessing from vague progress bars.
+- **Time-vault backup against accidental deletion**: **Orion-Vault** backs up conversations in append-only mode so accidentally deleting a chat inside the app never loses it (restore or export to Markdown in one click), paired with an optional workspace version vault for superseded drafts.
+- **Stop runaway background processes & review risky commands**: **Acerola-Guillotine** quietly cleans up lingering orphan `language_server` processes the moment you close Antigravity (preventing silent background quota drain, unwanted auto-compaction, or memory pollution), and you can optionally pair it with the independent [Safety Guard](extras/orion-safety-guard/README.md) pack for command review.
+- **Quick try in 3 commands**: Zero third-party dependencies (`dependencies = []`) — clone the repo, run `pip install -e . --no-deps`, then launch `acerola-orion panel` (or `acerola-orion status`; full commands in **Quick Start** below).
+
+> 💡 **Reading Tip**: Everything above the divider is written in plain language so you can quickly see what this does and how to try it. Below the divider are deeper architecture, guard, and protocol details. If any term or mechanism feels unfamiliar, just ask your AI assistant to explain it in plain English. If you are an **AI coding agent or system integrator**, jump straight to [AGENTS.md](AGENTS.md) and [PROTOCOL.md](PROTOCOL.md).
 
 ---
 

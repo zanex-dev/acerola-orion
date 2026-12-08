@@ -17,8 +17,17 @@
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>English</strong></a> · <a href="README_ZH.md"><strong>简体中文</strong></a> · <a href="AGENTS.md">架构与模块导览</a> · <a href="docs/PLUGIN_ARCHITECTURE.md">插件架构指南</a> · <a href="CHANGELOG_ZH.md">更新日志</a>
+  <a href="README.md"><strong>English</strong></a> · <a href="README_ZH.md"><strong>简体中文</strong></a> · <a href="PROTOCOL_ZH.md">协议契约</a> · <a href="AGENTS.md">架构与模块导览</a> · <a href="docs/PLUGIN_ARCHITECTURE.md">插件架构指南</a> · <a href="CHANGELOG_ZH.md">更新日志</a>
 </p>
+
+**用大白话来说**：Acerola-Orion 是一款**纯本地、零外网连接**的 Google Antigravity 桌面仪表盘与安全护航工具——帮你看清各通道配额余额与花销、给对话和历史文件加一层防误删时光保险箱，并在你关窗后自动拦住后台偷跑的残留进程。
+
+- **看清各通道 AI 配额余额与账单**：告别客户端模糊进度条，直接精确查看 7 位小数的 5 小时/周配额余额（含 Gemini 与 3P 通道）、200K 双倍计价预警、Prompt 缓存余温与本地 Token 花销明细。
+- **防误删时光回溯保险箱**：**Orion-Vault** 只增不删自动备份对话记录，在客户端里手滑删了对话也能一键原位恢复或导出 Markdown；同时自带可选工作区版本冷库，帮旧版草稿防覆盖、防误删。
+- **防失控残留子进程与高危命令守卫**：**Acerola 断头台**会在你关掉客户端主窗口后自动清理后台残留的孤儿进程（防止它偷跑主力模型额度、乱压缩上下文或污染记忆）；还可按需搭配独立的[命令安全审阅](extras/orion-safety-guard/README.md)扩展包拦截危险命令。
+- **3 行命令纯本地上手**：核心 0 第三方依赖、仅查本机 `127.0.0.1` —— 克隆后运行 `pip install -e . --no-deps`，再执行 `acerola-orion panel` 即可打开桌面星盘（或先跑 `acerola-orion status`，完整命令见下方**快速使用**）。
+
+> 💡 **阅读提示**：分割线以上尽量用大白话讲清它能干嘛、怎么上手；分割线以下是偏深入的架构、安全守卫与协议细节。如果看到任何没看懂的术语或机制，直接把本页或协议文件发给你的 AI 助手，让它用白话给你讲清楚就行。如果你是来接入、审计或二次开发的 **AI 编程助手 / 架构师**，请直接阅读 [AGENTS.md](AGENTS.md) 与 [PROTOCOL_ZH.md](PROTOCOL_ZH.md)。
 
 ---
 
