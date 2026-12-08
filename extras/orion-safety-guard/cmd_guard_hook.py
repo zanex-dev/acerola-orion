@@ -7,44 +7,26 @@ import re
 import shlex
 import sys
 
-def check_command(cmd: str):
-    if not cmd or not isinstance(cmd, str):
-        return None
+_NESTED_SHELL_RE = re.compile(
+    r'^\s*["\']?(?:[^\s;|&"\']*[/\\])?(?:powershell|pwsh|cmd|bash|sh)(?:\.exe)?["\']?'
+    r'(?:\s+[^\r\n;|&]*?)?\s+(?:-command|-c|/c|/k|-encodedcommand|-enc)(?:\s|$)',
+    re.IGNORECASE,
+)
+_NESTED_DYNAMIC_RE = re.compile(
+    r'%|`|\$\(|(?:^|[;&|\r\n])\s*(?:[&.]\s*)?\$(?![A-Za-z_][\w:]*\s*=)'
+)
 
-    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    lexer.escape = ""
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return "无法安全解析命令引号，请人工确认。"
-    if not tokens:
-        return None
-    shell = ntpath.basename(tokens[0]).lower().removesuffix(".exe")
-    if shell in {"powershell", "pwsh", "cmd", "bash", "sh"}:
-        for index, token in enumerate(tokens[1:], 1):
-            if token.lower() in {"-command", "-c", "/c", "/k", "-encodedcommand", "-enc"}:
-                nested = " ".join(tokens[index + 1:])
-                if token.lower() in {"-encodedcommand", "-enc"} or not nested or re.search(r'%|`|\$\(', nested):
-                    return "嵌套 shell 执行内容无法安全解析，请人工确认。"
-                return check_command(nested)
-    without_literals = re.sub(r"'[^']*'", "''", cmd)
-    unquoted = re.sub(r'"[^"]*"', '""', without_literals)
-    chained = any(token and set(token) <= set(";&|") for token in tokens) or "\n" in unquoted or "\r" in unquoted
-    substituted = "$(" in without_literals or "`" in without_literals
-    if len(tokens) >= 2 and [token.lower() for token in tokens[:2]] == ["git", "commit"]:
-        if chained or substituted:
-            return "Git 提交参数包含 shell 执行结构，请人工确认。"
-        return None
-    # Match argument values after parsing quotes, preserving safe force variants.
-    cmd = " ".join(tokens)
 
+def _match_destructive_patterns(cmd: str):
     # 1. git push --force / -f / +ref（放行安全的 --force-with-lease 与 --force-if-includes）
-    if re.search(r'\bgit\b', cmd, re.IGNORECASE) and re.search(r'\bpush\b', cmd, re.IGNORECASE):
+    if re.search(r'\bgit\b[^\r\n;|&]*(?<!-)\bpush\b(?!-)', cmd, re.IGNORECASE):
         cleaned = re.sub(r'--force-with-lease(?:=\S*)?', '', cmd, flags=re.IGNORECASE)
         cleaned = re.sub(r'--force-if-includes', '', cleaned, flags=re.IGNORECASE)
-        if re.search(r'(?:^|\s)(?:--force(?:=[^\s;|&]+)?|-f|\+[a-zA-Z0-9_./:-]+)(?=\s|[;|&]|$)', cleaned, re.IGNORECASE):
+        if re.search(
+            r'\bgit\b[^\r\n;|&]*(?<!-)\bpush\b(?!-)[^\r\n;|&]*(?:^|\s)(?:--force(?:=[^\s;|&]+)?|-f|\+[a-zA-Z0-9_./:-]+)(?=\s|[;|&]|$)',
+            cleaned,
+            re.IGNORECASE,
+        ):
             return "检测到高风险 Git 强制推送指令 (git push --force / -f)，请人工确认后执行。"
 
     # 2. git reset --hard
@@ -100,6 +82,47 @@ def check_command(cmd: str):
                 return "检测到针对根目录或用户主目录的强制递归删除指令，请人工确认。"
 
     return None
+
+
+def check_command(cmd: str):
+    if not cmd or not isinstance(cmd, str):
+        return None
+    cmd = cmd.strip()
+    if not cmd:
+        return None
+
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|\r\n")
+    lexer.whitespace = " \t"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        # PowerShell Here-String、转义正则引号、注释撇号等合法语法会导致 POSIX shlex 报错；
+        # 降级为原文 + 去引号归一化扫描，保留高危命令与嵌套 shell 拦截，避免对无害脚本误杀。
+        if _NESTED_SHELL_RE.match(cmd):
+            return "嵌套 shell 执行内容无法安全解析，请人工确认。"
+        return _match_destructive_patterns(cmd) or _match_destructive_patterns(re.sub(r'["\']', "", cmd))
+    if not tokens:
+        return None
+    shell = ntpath.basename(tokens[0]).lower().removesuffix(".exe")
+    if shell in {"powershell", "pwsh", "cmd", "bash", "sh"}:
+        for index, token in enumerate(tokens[1:], 1):
+            if token.lower() in {"-command", "-c", "/c", "/k", "-encodedcommand", "-enc"}:
+                nested = " ".join(tokens[index + 1:])
+                if token.lower() in {"-encodedcommand", "-enc"} or not nested or _NESTED_DYNAMIC_RE.search(nested):
+                    return "嵌套 shell 执行内容无法安全解析，请人工确认。"
+                return check_command(nested)
+    without_literals = re.sub(r"'[^']*'", "''", cmd)
+    chained = any(token and set(token) <= set(";&|\r\n") for token in tokens)
+    substituted = "$(" in without_literals or "`" in without_literals
+    if len(tokens) >= 2 and [token.lower() for token in tokens[:2]] == ["git", "commit"]:
+        if chained or substituted:
+            return "Git 提交参数包含 shell 执行结构，请人工确认。"
+        return None
+    # Match argument values after parsing quotes, preserving safe force variants.
+    return _match_destructive_patterns(" ".join(tokens))
 
 
 def evaluate_command(payload: dict) -> dict:

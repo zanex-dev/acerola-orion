@@ -16,6 +16,9 @@ class SafetyGuardTests(unittest.TestCase):
             "git commit -m 'literal $(example)'",
             'git commit -m "first line\nsecond line"',
             'git push --force-with-lease',
+            "@'\n# Check today's output\nprint('ok')\n'@ | python -",
+            'python -c "\nimport re\nre.findall(r\'href=[\\"\']([^\\"\'#]+)[\\"\']\', \'a\')\n"',
+            'Push-Location "C:\\repo"\ngit status\necho +1',
         ):
             self.assertIsNone(guard.check_command(command), command)
 
@@ -23,7 +26,11 @@ class SafetyGuardTests(unittest.TestCase):
         for command in ('git reset --hard', 'git push -f origin main', 'git clean -fd',
                         "pwsh -Command 'git reset --hard'", 'Remove-Item -Recurse -Force $HOME',
                         'git commit -m ok; git reset --hard',
-                        'git commit -m "$(git reset --hard)"', 'git commit -m ok\ngit reset --hard'):
+                        'git commit -m "$(git reset --hard)"', 'git commit -m ok\ngit reset --hard',
+                        'git push "--force" origin main; echo "unclosed',
+                        "git 'res'et '--hard' # don't",
+                        'bash -c "$operation"',
+                        'powershell -Command "git push --force'):
             result = guard.evaluate_command({'toolCall': {'args': {'CommandLine': command}}})
             self.assertEqual(result['decision'], 'force_ask', command)
 
