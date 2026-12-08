@@ -19,6 +19,8 @@ class SafetyGuardTests(unittest.TestCase):
             "@'\n# Check today's output\nprint('ok')\n'@ | python -",
             'python -c "\nimport re\nre.findall(r\'href=[\\"\']([^\\"\'#]+)[\\"\']\', \'a\')\n"',
             'Push-Location "C:\\repo"\ngit status\necho +1',
+            'Write-Output "=== [Test C1] install.ps1 / app.ps1 / Mystes.cmd ==="\ntry { echo ok } finally {\n    Remove-Item -Path $simRoot -Recurse -Force\n}',
+            "Write-Output '=== test GET / with temp token ==='; Remove-Item $tmp -Recurse -Force",
         ):
             self.assertIsNone(guard.check_command(command), command)
 
@@ -30,7 +32,9 @@ class SafetyGuardTests(unittest.TestCase):
                         'git push "--force" origin main; echo "unclosed',
                         "git 'res'et '--hard' # don't",
                         'bash -c "$operation"',
-                        'powershell -Command "git push --force'):
+                        'powershell -Command "git push --force',
+                        'try { echo ok } finally { Remove-Item -Path "$env:USERPROFILE" -Recurse -Force }',
+                        'echo ok; rd /s /q C:\\'):
             result = guard.evaluate_command({'toolCall': {'args': {'CommandLine': command}}})
             self.assertEqual(result['decision'], 'force_ask', command)
 

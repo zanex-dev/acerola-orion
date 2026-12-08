@@ -50,36 +50,37 @@ def _match_destructive_patterns(cmd: str):
         return "检测到磁盘擦除指令 (cipher /w)，请人工确认。"
 
     # 6. 针对盘符根目录或用户主目录的 rm -rf / Remove-Item -Recurse -Force / rd /s /q
-    has_rm_rf = bool(
-        re.search(
-            r'\brm\b(?=[^\r\n;|&]*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive))(?=[^\r\n;|&]*(?:-[a-zA-Z]*f[a-zA-Z]*|--force))',
-            cmd,
-            re.IGNORECASE,
-        )
+    # 仅在触发删除命令的同一语句段内检查目标路径，避免跨行/跨句日志中的 "/" 误报。
+    target_patterns = (
+        r'(?:^|\s|["\'])/(?:\*|\s|["\']|$)',
+        r'(?:^|\s|["\'])~(?:/\*|/\s|/|\\\*|\\\s|\\|\s|["\']|$)',
+        r'(?:^|\s|["\'])[a-zA-Z]:[/\\](?:\*|\s|["\']|$)',
+        r'\$env:USERPROFILE(?![/\\]\w)',
+        r'\$HOME(?![/\\]\w)',
+        r'%USERPROFILE%(?![/\\]\w)',
+        r'[/\\]Users[/\\][^/\\\s"\']+[/\\]?(?:\*|\s|["\']|$)',
+        r'[/\\]home[/\\][^/\\\s"\']+[/\\]?(?:\*|\s|["\']|$)',
     )
-    has_remove_item_rf = bool(
-        re.search(
-            r'\b(?:Remove-Item|ri|del|erase|rd|rmdir)\b(?=[^\r\n;|&]*-Recurse\b)(?=[^\r\n;|&]*-Force\b)',
-            cmd,
-            re.IGNORECASE,
+    for segment in re.split(r'[\r\n;|&{}]+', cmd):
+        has_rm_rf = bool(
+            re.search(
+                r'\brm\b(?=[^\r\n;|&]*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive))(?=[^\r\n;|&]*(?:-[a-zA-Z]*f[a-zA-Z]*|--force))',
+                segment,
+                re.IGNORECASE,
+            )
         )
-        or re.search(r'\b(?:rd|rmdir)\b(?=[^\r\n;|&]*\s/s\b)(?=[^\r\n;|&]*\s/q\b)', cmd, re.IGNORECASE)
-    )
-
-    if has_rm_rf or has_remove_item_rf:
-        target_patterns = [
-            r'(?:^|\s|["\'])/(?:\*|\s|["\']|$)',
-            r'(?:^|\s|["\'])~(?:/\*|/\s|/|\\\*|\\\s|\\|\s|["\']|$)',
-            r'(?:^|\s|["\'])[a-zA-Z]:[/\\](?:\*|\s|["\']|$)',
-            r'\$env:USERPROFILE(?![/\\]\w)',
-            r'\$HOME(?![/\\]\w)',
-            r'%USERPROFILE%(?![/\\]\w)',
-            r'[/\\]Users[/\\][^/\\\s"\']+[/\\]?(?:\*|\s|["\']|$)',
-            r'[/\\]home[/\\][^/\\\s"\']+[/\\]?(?:\*|\s|["\']|$)',
-        ]
-        for pat in target_patterns:
-            if re.search(pat, cmd, re.IGNORECASE):
-                return "检测到针对根目录或用户主目录的强制递归删除指令，请人工确认。"
+        has_remove_item_rf = bool(
+            re.search(
+                r'\b(?:Remove-Item|ri|del|erase|rd|rmdir)\b(?=[^\r\n;|&]*-Recurse\b)(?=[^\r\n;|&]*-Force\b)',
+                segment,
+                re.IGNORECASE,
+            )
+            or re.search(r'\b(?:rd|rmdir)\b(?=[^\r\n;|&]*\s/s\b)(?=[^\r\n;|&]*\s/q\b)', segment, re.IGNORECASE)
+        )
+        if has_rm_rf or has_remove_item_rf:
+            for pat in target_patterns:
+                if re.search(pat, segment, re.IGNORECASE):
+                    return "检测到针对根目录或用户主目录的强制递归删除指令，请人工确认。"
 
     return None
 
