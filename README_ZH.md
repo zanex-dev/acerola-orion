@@ -176,13 +176,17 @@ python -m unittest discover -s tests -v
 
 1. 本项目为独立开发的纯本地成本记账、配额观测与退出后孤儿进程回收工具，**与 Google 无任何隶属、赞助或官方关联**。
 2. 本工具全程仅读取本地文本日志与本机 `127.0.0.1` 回环状态接口，**不修改客户端安装包（`app.asar`）、不破坏数字签名、不提取任何账号凭证、不代理或篡改任何云端请求**。
-3. 本软件按 PolyForm Noncommercial License 1.0.0“原样（AS IS）”提供，仅供个人学习与本地可观测性研究，使用者自担风险。若使用者同时或过往使用过第三方 OAuth 登录态提取器、`2API` 逆向反代池、篡改版客户端或非正规共享/转售账号，由此引发的一切账号风控或限制均与本纯本地工具无关。
+3. 本软件按 PolyForm Noncommercial License 1.0.0“原样（AS IS）”提供，适用于个人非商业学习、本地可观测性研究等 Permitted Purpose 场景，使用者自担风险。若使用者同时或过往使用过第三方 OAuth 登录态提取器、`2API` 逆向反代池、篡改版客户端或非正规共享/转售账号，由此引发的一切账号风控或限制均与本纯本地工具无关。
 
-## 开源许可
+## 许可证
 
-本项目基于 [PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`）发布 —— **个人学习、自用与非营利研究免费开放；严禁将本项目代码或 `assets/` 视觉头图及美术素材用于任何商业用途、付费服务、打包倒卖或二次售卖**，商业授权请联系作者 zanex-dev。
+除 MIT 白名单及自带声明的第三方材料外，全仓其余文件适用 [PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`，非商业源码可见许可）。非商业用途按其条款开放；超出 Permitted Purpose 的使用须事先取得 zanex-dev 书面授权。
 
-`Required Notice: Copyright (c) 2026 zanex (zanex-dev) (https://github.com/zanex-dev/acerola-orion)`
+公开协议规范（`*PROTOCOL*.md`）按纯 [MIT](https://spdx.org/licenses/MIT.html) 条款开放，复制或再分发本协议规范、模板及其实质部分时须保留版权与许可声明。Copyright (c) 2026 zanex-dev。
+
+`Required Notice: Copyright (c) 2026 zanex-dev (https://github.com/zanex-dev) | Source: https://github.com/zanex-dev/acerola-orion. Licensed under PolyForm Noncommercial License 1.0.0. For PolyForm Noncommercial License 1.0.0 materials only, uses outside its Permitted Purpose require prior written authorization from zanex-dev. MIT materials in Dual-License Scope are excluded.`
+
+**外部贡献**：欢迎通过 Issue 交流与反馈；在未事先签署允许 `zanex-dev` 进行商业双许可的书面贡献者授权协议前，本仓库暂不合并外部代码 PR，也不直接采纳通过 Issue、Discussion 或其他渠道提交的外部可版权代码/文档补丁（无书面协议时仅可基于事实性问题反馈独立实现）。
 
 ## 按需扩展包
 

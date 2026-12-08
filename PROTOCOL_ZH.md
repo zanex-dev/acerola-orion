@@ -1,10 +1,12 @@
 # Acerola-Orion 协议与集成契约
 
 <p align="center">
-  <a href="PROTOCOL.md"><strong>English</strong></a> · <a href="PROTOCOL_ZH.md"><strong>简体中文</strong></a> · <a href="README_ZH.md">README</a> · <a href="AGENTS.md">架构与模块导览</a> · <a href="CHANGELOG_ZH.md">更新日志</a>
+  <a href="PROTOCOL.md">English</a> · <strong>简体中文</strong> · <a href="README_ZH.md">README</a> · <a href="AGENTS.md">架构与模块导览</a> · <a href="CHANGELOG_ZH.md">更新日志</a> · <a href="LICENSE">许可证</a>
 </p>
 
-> **契约基线**：`acerola-orion` **`v2.5.0`** · Python **`>=3.15`** · 依赖：**`[]`（标准库 + Win32 `ctypes`）** · 许可证：**`PolyForm-Noncommercial-1.0.0`** · CLI：**`acerola-orion` / `orion`**
+> **契约基线**：`acerola-orion` **`v2.5.0`** · **作者**：[`琢玹 (zanex-dev)`](https://github.com/zanex-dev) · **源仓**：[`zanex-dev/acerola-orion`](https://github.com/zanex-dev/acerola-orion) · **运行环境**：Python `>=3.15`（`dependencies = []`，标准库 + Win32 `ctypes`） · **CLI**：`acerola-orion` / `orion`
+> **双许可边界**：本仓公开协议规范文档（`*PROTOCOL*.md`）按纯 [MIT](https://spdx.org/licenses/MIT.html) 条款开放，复制或再分发本协议规范、模板及其实质部分时须保留版权与许可声明。除上述白名单及自带声明的第三方材料外，其余全部文件均受 **`PolyForm-Noncommercial-1.0.0`** 非商业源码可见许可（[`LICENSE`](LICENSE)）约束；超出 Permitted Purpose 的使用须事先取得 zanex-dev 书面授权。
+> **MIT 署名**：Copyright (c) 2026 zanex-dev。再分发时须保留版权与许可声明。
 
 本文档描述已实现的本地统计协议、只读 MCP 接口与可选 Shinobu 集成。源码锚点为 `acerola_orion/protocol.py`、`acerola_orion/bridges/shinobu.py`、`acerola_orion/plugins/shinobu_bridge.py` 与 `acerola_orion/__main__.py`。
 

@@ -1,13 +1,24 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "orion-shinobu-bridge"
 version = "0.1.0"
 description = "Opt-in local loopback bridge for Orion and Shinobu"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["NOTICE"]
 requires-python = ">=3.15"
+authors = [
+    { name = "zanex-dev", email = "310354113+zanex-dev@users.noreply.github.com" }
+]
 dependencies = ["acerola-orion>=2.5.0"]
+
+[project.urls]
+Homepage = "https://github.com/zanex-dev/acerola-orion"
+Repository = "https://github.com/zanex-dev/acerola-orion"
+Author = "https://github.com/zanex-dev"
+Issues = "https://github.com/zanex-dev/acerola-orion/issues"
 
 [project.entry-points."acerola_orion.plugins"]
 shinobu_bridge = "orion_shinobu_bridge.plugins.shinobu_bridge:ShinobuBridgePlugin"

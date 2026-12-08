@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,10 +7,11 @@ name = "acerola-orion"
 version = "2.5.0"
 description = "7-Decimal Live Quota Telemetry, Passive KV Cache TTL Radar & 200K 2x Tier Alert, Append-Only Conversation Vault, Local Privacy-Isolated Token Ledger (Orion), and Win32 Kernel Handle Process Guard (Acerola) for Google Antigravity."
 readme = "README.md"
-license = { text = "PolyForm-Noncommercial-1.0.0" }
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.15"
 authors = [
-    { name = "zanex", email = "310354113+zanex-dev@users.noreply.github.com" }
+    { name = "zanex-dev", email = "310354113+zanex-dev@users.noreply.github.com" }
 ]
 keywords = [
     "acerola-orion",
@@ -38,6 +39,7 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/zanex-dev/acerola-orion"
 Repository = "https://github.com/zanex-dev/acerola-orion"
+Author = "https://github.com/zanex-dev"
 Issues = "https://github.com/zanex-dev/acerola-orion/issues"
 Changelog = "https://github.com/zanex-dev/acerola-orion/blob/main/CHANGELOG.md"
 

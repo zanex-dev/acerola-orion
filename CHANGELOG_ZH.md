@@ -53,7 +53,7 @@
   - 新增守卫日志按日/512KB 无覆盖分卷归档、宿主日志只读跨日快照与过期 hub 清理；补齐午夜计数自动归零、超时异常去重及雷达/HUD 插件扩展槽位。
 
 ### 许可、文档与测试
-- 开源许可证切换为 [PolyForm Noncommercial License 1.0.0](./LICENSE)（个人学习与非营利研究免费开放，禁止商业用途与二次售卖）。
+- 仓库许可证切换为 [PolyForm Noncommercial License 1.0.0](./LICENSE)（个人学习与非营利研究免费开放，禁止商业用途与二次售卖）。
 - 同步更新中英文 `README` 与 [docs/PLUGIN_ARCHITECTURE.md](./docs/PLUGIN_ARCHITECTURE.md) 官方白帽插件入口点清单与禁用示例。
 - 零外联净室单元测试扩展至 **`74/74` 项全绿**（完整验证裸核模式与插件启用双态）。
 

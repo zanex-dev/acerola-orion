@@ -1,10 +1,12 @@
 # Acerola-Orion Protocol & Integration Contract
 
 <p align="center">
-  <a href="PROTOCOL.md"><strong>English</strong></a> · <a href="PROTOCOL_ZH.md"><strong>简体中文</strong></a> · <a href="README.md">README</a> · <a href="AGENTS.md">Architecture &amp; Agent Map</a> · <a href="CHANGELOG.md">Changelog</a>
+  <strong>English</strong> · <a href="PROTOCOL_ZH.md">简体中文</a> · <a href="README.md">README</a> · <a href="AGENTS.md">Architecture &amp; Agent Map</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">License</a>
 </p>
 
-> **Contract Baseline**: `acerola-orion` **`v2.5.0`** · Python **`>=3.15`** · Dependencies: **`[]` (standard library + Win32 `ctypes`)** · License: **`PolyForm-Noncommercial-1.0.0`** · CLI: **`acerola-orion` / `orion`**
+> **Contract Baseline**: `acerola-orion` **`v2.5.0`** · **Author**: [`zanex-dev`](https://github.com/zanex-dev) · **Repo**: [`zanex-dev/acerola-orion`](https://github.com/zanex-dev/acerola-orion) · **Runtime**: Python `>=3.15` (`dependencies = []`, Win32 `ctypes`) · **CLI**: `acerola-orion` / `orion`
+> **License Boundary**: Public protocol specifications (`*PROTOCOL*.md`) are licensed under [MIT](https://spdx.org/licenses/MIT.html); retain the copyright and permission notice when copying or redistributing this specification, its templates, or substantial portions thereof. Except for this whitelist and third-party materials with their own notices, all other files remain under the **`PolyForm-Noncommercial-1.0.0`** Noncommercial Source-Available license ([`LICENSE`](LICENSE)); uses outside its Permitted Purpose require prior written authorization from zanex-dev.
+> **MIT Notice**: Copyright (c) 2026 zanex-dev. Retain the copyright and permission notice when redistributing.
 
 This contract describes the implemented local statistics protocol, read-only MCP surface, and optional Shinobu integrations. Source anchors are `acerola_orion/protocol.py`, `acerola_orion/bridges/shinobu.py`, `acerola_orion/plugins/shinobu_bridge.py`, and `acerola_orion/__main__.py`.
 
