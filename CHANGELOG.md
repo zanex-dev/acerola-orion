@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Safety-Guard Command Matcher (`extras/orion-safety-guard`)**: Eliminated PowerShell/regex false positives and isolated Rule-6 statement matching to prevent cross-line false positives.
 
 ### Documentation & Metadata
-- Aligned PolyForm NC 1.0 core + MIT protocol boundary declarations with PEP 639 package metadata, and added a plain-language README intro and AI reading guide.
+- Aligned PolyForm NC 1.0 core + MIT protocol boundary declarations with PEP 639 package metadata, added a plain-language README intro and AI reading guide, and added live GitHub Actions CI badges.
 
 ## [2.5.0] - 2026-12-08
 

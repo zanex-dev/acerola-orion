@@ -13,7 +13,7 @@
 - **安全守卫命令匹配加固（`extras/orion-safety-guard`）**：消除 PowerShell 与正则误报，并隔离 Rule-6 跨行语句匹配误触发。
 
 ### 文档与元数据
-- 对齐 PolyForm NC 1.0 核心 + MIT 协议边界声明与 PEP 639 元数据，并在双语 README 补充白话导读与 AI 阅读指引。
+- 对齐 PolyForm NC 1.0 核心 + MIT 协议边界声明与 PEP 639 元数据，在双语 README 补充白话导读、AI 阅读指引及实时 GitHub Actions CI 徽章。
 
 ## [2.5.0] - 2026-12-08
 
