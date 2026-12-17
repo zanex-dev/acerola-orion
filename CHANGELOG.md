@@ -6,6 +6,15 @@ All notable changes to **`acerola-orion`** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **EOQ Cold-Window Ribbon Preference (`acerola_orion/plugins/eoq_hook.py`)**: Non-engineering cold-window alerts now respect the configured `show_ribbon` toggle instead of forcing `show_ribbon=True`.
+- **Safety-Guard Command Matcher (`extras/orion-safety-guard`)**: Eliminated PowerShell/regex false positives and isolated Rule-6 statement matching to prevent cross-line false positives.
+
+### Documentation & Metadata
+- Aligned PolyForm NC 1.0 core + MIT protocol boundary declarations with PEP 639 package metadata, and added a plain-language README intro and AI reading guide.
+
 ## [2.5.0] - 2026-12-08
 
 ### Architecture & Runtime

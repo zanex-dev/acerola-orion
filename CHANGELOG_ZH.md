@@ -6,6 +6,15 @@
 
 日志格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 2.0.0 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 修复
+- **EOQ 冷窗提示条配置遵循（`acerola_orion/plugins/eoq_hook.py`）**：非工程区冷窗提醒现严格遵循配置的 `show_ribbon` 开关，不再硬编码强制 `show_ribbon=True`。
+- **安全守卫命令匹配加固（`extras/orion-safety-guard`）**：消除 PowerShell 与正则误报，并隔离 Rule-6 跨行语句匹配误触发。
+
+### 文档与元数据
+- 对齐 PolyForm NC 1.0 核心 + MIT 协议边界声明与 PEP 639 元数据，并在双语 README 补充白话导读与 AI 阅读指引。
+
 ## [2.5.0] - 2026-12-08
 
 ### 架构与运行基线

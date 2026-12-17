@@ -1193,7 +1193,7 @@ def handle_pre_invocation(
                 f"❄️ **EOQ 冷窗提示（非工程区仅提醒）**：本窗已空闲 `{idle_lbl}` 且上下文约 `{ctx_lbl}`，"
                 f"本轮已按全价重算；后续若切话题建议 `/compact` 或开新窗。"
             )
-            return {"injectSteps": [_make_system_step("", ribbon, show_ribbon=True)]}
+            return {"injectSteps": [_make_system_step("", ribbon, show_ribbon=show_ribbon)]}
 
         rescue_path: Optional[Path] = None
         if cfg.get("cold_auto_rescue_draft", True):
